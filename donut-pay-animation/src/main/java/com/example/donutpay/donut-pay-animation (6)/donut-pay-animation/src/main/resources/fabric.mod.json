@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "donutpayanim",
+  "version": "${version}",
+  "name": "Donut Pay Animation",
+  "description": "Plays a client-side animation whenever someone pays you on DonutSMP. Visual only.",
+  "authors": [
+    "You"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.example.donutpay.DonutPayAnimationClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "icon": "assets/donutpayanim/icon.png",
+  "custom": {
+    "modmenu": {
+      "badges": [
+        "client"
+      ]
+    }
+  }
+}
