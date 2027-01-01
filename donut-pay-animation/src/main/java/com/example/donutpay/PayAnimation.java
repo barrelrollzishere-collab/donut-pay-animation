@@ -290,7 +290,8 @@ public final class PayAnimation {
         if (v < 1e9) return 4;   // $100M - $999M: homeless duck
         if (v < 5e9) return 5;   // $1B - $4.99B: netherite
         if (v < 1e10) return 6;  // $5B - $9.99B: all in on red
-        return 7;                // $10B and up: black hole, then the payer holds the Earth
+        if (v < 1.8e10) return 7; // $10B - $17.99B: black hole, then the payer holds the Earth
+        return 8;                 // $18B and up: SHAZAM / SHABAM!
     }
 
     // ------------------------------------------------------------------- start
@@ -317,7 +318,8 @@ public final class PayAnimation {
             case 4 -> 9000;
             case 5 -> 11500;
             case 6 -> 15500;
-            default -> 17500;
+            case 7 -> 17500;
+            default -> 15500;
         };
         startMs = System.currentTimeMillis();
         flipSoundPlayed = false;
@@ -397,7 +399,7 @@ public final class PayAnimation {
             case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
             case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
-            case 5, 6, 7 -> { } // their intros start their own sounds
+            case 5, 6, 7, 8 -> { } // their intros start their own sounds
             default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
         }
     }
@@ -443,6 +445,7 @@ public final class PayAnimation {
             case 5 -> netheriteIntro(ctx, tr, sw, sh, elapsed, alpha);
             case 6 -> casinoIntro(ctx, tr, sw, sh, elapsed, alpha);
             case 7 -> blackHoleIntro(ctx, tr, sw, sh, elapsed, alpha);
+            case 8 -> shazamIntro(ctx, tr, sw, sh, elapsed, alpha);
             default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
         }
     }
@@ -469,6 +472,12 @@ public final class PayAnimation {
     // $10B and up: warm white-gold text lit by an accretion disk
     private static final Theme SPACE = new Theme(0xFFE9A8, 0xFFFFFF, 0xFF9A2E, 0x3A1200, 0x000000,
             0xFF8A2E, 0xC86A10, 0xFFD890, 0xFFE9C8, 0x000000);
+
+    // $50B and up: gold + red "lightning" theme, and a white/red one for the big SHABAM! letters
+    private static final Theme SHAZAM = new Theme(0xFFE066, 0xFFFFFF, 0xE0201A, 0x5A0000, 0x2A0000,
+            0xFFD21F, 0xC8A010, 0xFFF0A0, 0xFFE9A0, 0x1A0000);
+    private static final Theme SHABAM = new Theme(0xFFFFFF, 0xFFFFFF, 0xE0201A, 0x4A0000, 0x000000,
+            0xFFD21F, 0xC8A010, 0xFFF0A0, 0xFFE9A0, 0x1A0000);
 
     private static Item gemItem(Theme th) {
         if (th == ELYTRA) return Items.ELYTRA;
@@ -1618,6 +1627,219 @@ public final class PayAnimation {
             flash(ctx, sw, sh, elapsed, REVEAL, 800, alpha, 0xFFFFFF, 1.0f);
             if (quality >= 1) {
                 rain(ctx, sw, sh, et, alpha, quality == 1 ? 25 : 50, 2, true);
+            }
+        }
+    }
+
+
+    // ------------------------ tier 8 ($50B+): "SHAZAM, this one's for you" -> SHABAM!
+    private static void spikes(DrawContext ctx, int cx, int cy, float rOut, int count, int rgb, int a,
+                               float rot, float halfW) {
+        int segs = 8;
+        for (int i = 0; i < count; i++) {
+            float len = rOut * ((i % 2 == 0) ? 1f : 0.72f);
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(cx, cy);
+            ctx.getMatrices().rotate(rot + i * 6.2832f / count);
+            for (int k = 0; k < segs; k++) {
+                float x0 = len * k / segs;
+                float x1 = len * (k + 1) / segs;
+                float hw = halfW * (1f - k / (float) segs);
+                ctx.fill((int) x0, (int) -hw, (int) x1 + 1, (int) hw, argbRgb(a, rgb));
+            }
+            ctx.getMatrices().popMatrix();
+        }
+    }
+
+    private static void fireball(DrawContext ctx, int cx, int cy, float rMax, long e, int a) {
+        float grow = easeOutCubic(clamp01(e / 650f));
+        float fade = 1f - clamp01((e - 800) / 1000f);
+        if (fade <= 0f) return;
+        int fa = (int) (a * fade);
+        int[] cols = {0xC81E0A, 0xFF6A1F, 0xFFC030, 0xFFF0B0, 0xFFFFFF};
+        float[] ks = {1f, 0.82f, 0.62f, 0.4f, 0.2f};
+        float r = rMax * grow;
+        for (int i = 0; i < cols.length; i++) {
+            int rr = (int) (r * ks[i]);
+            if (rr > 2) fillDisc(ctx, cx, cy, rr, cols[i], (int) (fa * 0.92f), Math.max(3, rr / 30));
+        }
+    }
+
+    private static void bolt(DrawContext ctx, int sw, int cx, int cy, int a, long seed) {
+        int segs = 9;
+        float px = cx + sw * 0.08f, py = -10;
+        for (int k = 1; k <= segs; k++) {
+            float ny = cy * k / (float) segs;
+            float nx = cx + (float) Math.sin(k * 2.3f + seed) * sw * 0.05f * (1f - k / (float) segs);
+            line(ctx, px, py, nx, ny, 12, argbRgb((int) (a * 0.35f), 0xFFD21F), 1);
+            line(ctx, px, py, nx, ny, 6, argbRgb(a, 0xFFE94A), 1);
+            line(ctx, px, py, nx, ny, 2, argb(a, 255, 255, 255), 1);
+            px = nx;
+            py = ny;
+        }
+    }
+
+    private static void shazamIntro(DrawContext ctx, TextRenderer tr, int sw, int sh,
+                                    long elapsed, float alpha) {
+        final long TYPE = 400, BOLT = 3000, EX = 3300;
+        float t = elapsed / 1000f;
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        float sf = sw / 480f;
+        int cyMid = (int) (sh * 0.46f);
+
+        ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.93f * clamp01(elapsed / 300f)),
+                elapsed < EX ? 0x0A0006 : 0x14000A));
+
+        if (elapsed < EX) {
+            // ---- typed line: SHAZAM, THIS ONE'S FOR YOU
+            String full = "SHAZAM, THIS ONE'S FOR YOU";
+            int chars = (int) Math.min(full.length(), Math.max(0L, (elapsed - TYPE) / 75));
+            if (chars != lastTick) {
+                lastTick = chars;
+                if (chars > 0) play(SoundEvents.BLOCK_COMPARATOR_CLICK, 1.6f, 0.5f);
+            }
+            String shown = full.substring(0, chars);
+            String cursor = ((elapsed / 250) % 2 == 0 && chars < full.length()) ? "_" : "";
+            Text txt = Text.literal(shown + cursor).formatted(Formatting.BOLD);
+            int fullW = Math.max(1, tr.getWidth(full));
+            float scale = Math.min(4f * Math.max(1f, sh / 270f), sw * 0.9f / fullW);
+            int w = tr.getWidth(txt);
+            float left = cx - fullW * scale / 2f;
+            float shake = elapsed > 2000 ? (elapsed - 2000) / 1000f * 1.6f : 0f;
+            drawOutlined(ctx, tr, txt, left + w * scale / 2f + (float) Math.sin(t * 60) * shake,
+                    sh * 0.5f + (float) Math.cos(t * 53) * shake, scale, 0xFFD21F, 0x5A0000, a);
+
+            // charging flashes, then the bolt
+            long[] charge = {1900, 2300, 2650, 2900};
+            for (long c : charge) flash(ctx, sw, sh, elapsed, c, 140, alpha, 0xFFD21F, 0.35f);
+            if (elapsed >= BOLT) {
+                if (!flipSoundPlayed) {
+                    flipSoundPlayed = true;
+                    play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 0.8f, 1.0f);
+                }
+                bolt(ctx, sw, cx, cyMid, a, elapsed / 60);
+                flash(ctx, sw, sh, elapsed, BOLT, 300, alpha, 0xFFFFFF, 0.5f);
+            }
+        } else {
+            long e = elapsed - EX;
+            float et = e / 1000f;
+            if (!toll1) {
+                toll1 = true;
+                play(SoundEvents.BLOCK_ANVIL_LAND, 0.5f, 1.0f);
+                play(SoundEvents.BLOCK_BELL_USE, 0.6f, 1.0f);
+                play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+                play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 0.6f, 1.0f);
+            }
+            float amp = 10f * (float) Math.exp(-e / 700f) * sf + 1.2f;
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate((float) Math.sin(e * 0.13) * amp, (float) Math.cos(e * 0.17) * amp);
+
+            // comic starburst behind everything
+            float rOut = Math.min(sw, sh) * 0.62f * easeOutBack(clamp01(e / 450f));
+            int sc = quality == 0 ? 10 : 18;
+            if (rOut > 4f) {
+                spikes(ctx, cx, cyMid, rOut, sc, 0xFFB000, (int) (a * 0.95f), et * 0.25f, rOut * 0.16f);
+                spikes(ctx, cx, cyMid, rOut * 0.72f, sc, 0xFFE94A, a, -et * 0.35f, rOut * 0.12f);
+                spikes(ctx, cx, cyMid, rOut * 0.42f, sc, 0xFFF8D0, a, et * 0.5f, rOut * 0.08f);
+                fillDisc(ctx, cx, cyMid, (int) (rOut * 0.16f), 0xFFFFFF, a, 3);
+            }
+
+            // the massive explosion
+            fireball(ctx, cx, cyMid, Math.max(sw, sh) * 0.85f, e, a);
+            for (int k = 0; k < 3; k++) {
+                float rp = (et - k * 0.18f) / 1.4f;
+                if (rp <= 0f || rp >= 1f) continue;
+                float rr = rp * sw * 0.9f;
+                int ra = (int) (a * (1f - rp) * 0.85f);
+                int rc = k == 0 ? 0xFFFFFF : k == 1 ? 0xFFE94A : 0xFF8A2E;
+                for (int d = 0; d < 360; d += 6) {
+                    double rad = Math.toRadians(d);
+                    int x = (int) (cx + Math.cos(rad) * rr);
+                    int y = (int) (cyMid + Math.sin(rad) * rr);
+                    ctx.fill(x, y, x + 4, y + 4, argbRgb(ra, rc));
+                }
+            }
+            int nDebris = quality == 0 ? 40 : quality == 1 ? 90 : 160;
+            int[] fire = {0xFFF0B0, 0xFFC030, 0xFF6A1F, 0xE0201A, 0x777777};
+            for (int i = 0; i < nDebris; i++) {
+                float ang = frac(i * 0.6180340f) * 6.2832f;
+                float spd = (150f + 550f * frac(i * 0.7548777f)) * sf;
+                float life = 1.4f + 1.6f * frac(i * 0.5698403f);
+                if (et > life) continue;
+                float x = cx + (float) Math.cos(ang) * spd * et * (1f - 0.3f * et);
+                float y = cyMid + (float) Math.sin(ang) * spd * et * (1f - 0.3f * et) + 130f * sf * et * et;
+                int sz = 3 + (i % 5);
+                ctx.fill((int) x, (int) y, (int) x + sz, (int) y + sz,
+                        argbRgb((int) (a * (1f - et / life)), fire[i % fire.length]));
+            }
+            if (quality >= 1) {
+                for (int i = 0; i < nDebris / 4; i++) {
+                    float dl = 0.3f + 0.5f * frac(i * 0.3819660f);
+                    float lt = et - dl;
+                    if (lt <= 0f || lt > 2.2f) continue;
+                    float ang = frac(i * 0.6180340f) * 6.2832f;
+                    float r0 = (40f + 220f * frac(i * 0.7548777f)) * sf;
+                    int x = (int) (cx + Math.cos(ang) * r0);
+                    int y = (int) (cyMid + Math.sin(ang) * r0 - lt * 40f * sf);
+                    int rr = (int) ((10 + 30 * lt / 2.2f) * Math.max(1f, sf));
+                    fillDisc(ctx, x, y, rr, 0x2A2A2A, (int) (a * 0.35f * (1f - lt / 2.2f)), Math.max(3, rr / 5));
+                }
+            }
+            lightning(ctx, sw, sh, e, a, 3, SHAZAM);
+
+            // SHABAM! slams in
+            Text big = Text.literal("SHABAM!").formatted(Formatting.BOLD);
+            int btw = Math.max(1, tr.getWidth(big));
+            float bScale = Math.min(sw * 0.85f / btw, sh * 0.22f / 9f);
+            float bf = easeOutBack(clamp01(e / 350f));
+            float bSpin = (1f - easeOutCubic(clamp01(e / 700f))) * 6.2832f;
+            float bWob = 1f + 0.04f * (float) Math.sin(et * 8f);
+            drawGoldText(ctx, tr, big, btw, cx, sh * 0.15f, bScale * bf * bWob,
+                    bSpin + 0.15f * (float) Math.sin(et * 2f), (int) (a * Math.min(1f, bf * 2f)), SHABAM);
+
+            // the payer's head, spinning on a gold coin
+            int hsz = (int) (sh * 0.25f);
+            float yaw = et * 5.2f;
+            float cosY = (float) Math.cos(yaw);
+            float sx = Math.max(0.06f, Math.abs(cosY));
+            float hp = easeOutBack(clamp01((e - 200) / 500f));
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(cx, cyMid + (float) Math.sin(et * 2f) * 3f);
+            ctx.getMatrices().scale(sx * hp, hp);
+            fillDisc(ctx, 0, 0, (int) (hsz * 0.82f), 0xE0201A, a, 3);
+            fillDisc(ctx, 0, 0, (int) (hsz * 0.74f), 0xFFD21F, a, 3);
+            drawHead(ctx, payer, -hsz / 2, -hsz / 2, hsz);
+            if (cosY < 0f) ctx.fill(-hsz / 2, -hsz / 2, hsz / 2, hsz / 2, argb(80, 0, 0, 0));
+            ctx.getMatrices().popMatrix();
+
+            // the amount
+            long es = e - 500;
+            if (es >= 0) {
+                Text amountText = Text.literal(amount).formatted(Formatting.BOLD);
+                int tw = Math.max(1, tr.getWidth(amountText));
+                float scale = Math.min(Math.min(14f, sw * 0.85f / tw), sh * 0.2f / 9f);
+                float sp = clamp01(es / 350f);
+                float f = 1f + (1f - easeOutBack(sp)) * 2.2f;
+                float spinIn = (1f - easeOutCubic(clamp01(es / 900f))) * 6.2832f;
+                float sway = 0.35f * (float) Math.sin(t * 1.5f) * clamp01((es - 900) / 600f);
+                float ay = sh * 0.79f;
+                drawGoldText(ctx, tr, amountText, tw, cx, ay, scale * f, spinIn + sway,
+                        (int) (a * Math.min(1f, sp * 3f)), SHAZAM);
+                float cp = clamp01((es - 300) / 300f);
+                if (cp > 0f) {
+                    int capY = (int) (ay + 9 * scale / 2f + 6);
+                    ctx.drawCenteredTextWithShadow(tr, Text.literal("PAYMENT RECEIVED"), cx, capY,
+                            argbRgb((int) (a * cp), SHAZAM.captionRgb()));
+                    ctx.drawCenteredTextWithShadow(tr, Text.literal("from " + payer), cx, capY + 11,
+                            argb((int) (a * cp), 0xDD, 0xDD, 0xDD));
+                }
+            }
+            ctx.getMatrices().popMatrix();
+
+            flash(ctx, sw, sh, elapsed, EX, 650, alpha, 0xFFFFFF, 1.0f);
+            if (quality >= 1 && e > 1500) {
+                rain(ctx, sw, sh, (e - 1500) / 1000f, alpha, quality == 1 ? 30 : 60, 2, true);
             }
         }
     }
