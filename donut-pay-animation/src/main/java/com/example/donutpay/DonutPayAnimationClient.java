@@ -1,993 +1,183 @@
 package com.example.donutpay;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.font.TextRenderer;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.PlayerSkinDrawer;
-import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.client.network.PlayerListEntry;
-import net.minecraft.client.render.RenderTickCounter;
-import net.minecraft.client.sound.PositionedSoundInstance;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.sound.SoundEvent;
-import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
 
-import java.util.ArrayList;
-import java.util.Random;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Amount-based "you got paid" animations.
+ * Client-side only. Reads incoming chat/action-bar text, and when it sees
+ * "<name> paid you $<amount>" it plays a HUD animation. It never sends
+ * anything to the server and doesn't touch payments.
  *
- *  tier 0  under $1K          pocket change   - small card + a few coins
- *  tier 1  $1K  - $999K       gold title card (small) + coin rain
- *  tier 2  $1M  - $99M        gold title card (medium) + bill rain, light screen shake
- *  tier 3  $100M - $999M      gold title card (HUGE), shards, ripples, big shake
- *  tier 4  $1B and up         rags-to-riches scene, then the HUGE gold title card
- *
- * "Gold title card" = payer's head + name, giant 3D gold amount that slams in,
- * glowing light behind it, flying gold shards, ripples along the bottom.
+ * Debug: /payanimdebug toggles echoing of every message that mentions "paid"
+ * or "$" so you can see exactly what the server sends and whether it matched.
  */
-public final class PayAnimation {
+public class DonutPayAnimationClient implements ClientModInitializer {
 
-    // ------------------------------------------------------------------ state
-    private static final int MAX_P = 160;
-    private static final int SHARDS = 60;
-    private static final long SLAM = 450; // ms into the gold card when the amount slams in
+    // Matches e.g. "Steve paid you $2.5M" / "Steve paid you $ 1,500" / "Steve paid you $1.2B"
+    private static final Pattern PAID_YOU = Pattern.compile(
+            "(?<name>[A-Za-z0-9_.*]{3,17})\\s+paid\\s+you\\s+\\$\\s*(?<amount>[0-9][0-9,.]*\\s?[KkMmBbTt]?)",
+            Pattern.CASE_INSENSITIVE);
 
-    private static long startMs = -1;
-    private static long totalMs = 4000;
-    private static int tier = 1;
-    private static String payer = "";
-    private static String amount = "";
-    private static boolean flipSoundPlayed = false;
-    private static boolean slamSoundPlayed = false;
-    /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
-    public static int quality = 1;
+    private static final String TAG = "[PayAnim] ";
 
-    // falling particles (coins / bills / confetti)
-    private static final float[] rx = new float[MAX_P];
-    private static final float[] rDelay = new float[MAX_P];
-    private static final float[] rSpeed = new float[MAX_P];
-    private static final float[] rPhase = new float[MAX_P];
-    private static final int[] rSize = new int[MAX_P];
-    private static final int[] rCol = new int[MAX_P];
+    private static long lastTriggerMs = 0;
+    private static boolean debug = false;
 
-    // gold shards flying out of the amount
-    private static final float[] sAng = new float[SHARDS];
-    private static final float[] sSpeed = new float[SHARDS];
-    private static final float[] sPhase = new float[SHARDS];
-    private static final int[] sSize = new int[SHARDS];
+    @Override
+    public void onInitializeClient() {
+        loadQuality();
 
-    // screen-crack geometry (normalized, relative to the impact point)
-    private static final ArrayList<float[]> CRACKS = new ArrayList<>();
-    private static final ArrayList<Integer> CRACK_OWNER = new ArrayList<>();
-    private static final float[][] WEDGE = new float[14][6];
-    private static final float[] WEDGE_A = new float[14];
+        // System messages and action-bar messages (this is how most server plugins send things).
+        ClientReceiveMessageEvents.GAME.register((message, overlay) ->
+                handle(message.getString(), overlay ? "actionbar" : "system", false));
 
-    private static final int[] CONFETTI = {0xFF5555, 0x55FF55, 0x5599FF, 0xFFFF55, 0xFF55FF, 0x55FFFF, 0xFFAA00};
+        // Some servers deliver notices as player-style chat. Require the line to START with the
+        // pattern so a player typing it in public chat can't fake it.
+        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) ->
+                handle(message.getString(), "chat", true));
 
-    // ------------------------------------------------------------ pixel sprites
-    // legend: b beanie  s skin  d beard  c ragged coat  r patch  p ragged pants  o shoes
-    //         h hair  y shades  w shirt  t tie  g gold  C suit  P suit pants
-    private static final String[] RAGGED = {
-            "................",
-            "....bbbbbbbb....",
-            "...bbbbbbbbbb...",
-            "...ssssssssss...",
-            "...sskssssksss..",
-            "...ssssssssss...",
-            "...dddssssddd...",
-            "....dddddddd....",
-            "..cccccccccccc..",
-            ".sccccrccccccs..",
-            ".scccccccccccs..",
-            "..cccccccrcccc..",
-            "..cccccccccccc..",
-            "...pppppppppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "..oooo....oooo..",
-            "..oooo....oooo.."
-    };
-    private static final String[] RICH = {
-            "................",
-            "....hhhhhhhh....",
-            "...hhhhhhhhhh...",
-            "...ssssssssss...",
-            "...yyyyyyyyyy...",
-            "...ssssssssss...",
-            "....ssssssss....",
-            "......ssss......",
-            "..CCCwwttwCCCC..",
-            ".sCCgwwttwwgCCs.",
-            ".sCCgggggggCCCs.",
-            "..CCCCCtCCCCCC..",
-            "..CCCCCCCCCCCC..",
-            "...PPPPPPPPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "..gggg....gggg..",
-            "..gggg....gggg.."
-    };
-    // fallback head if the payer's skin isn't available (8x8)
-    private static final String[] HEAD = {
-            "hhhhhhhh",
-            "hhhhhhhh",
-            "hssssssh",
-            "ssksskss",
-            "ssssssss",
-            "sssmmsss",
-            "ssssssss",
-            "hssssssh"
-    };
+        HudRenderCallback.EVENT.register(PayAnimation::render);
 
-    private PayAnimation() {}
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            // /payanimtest [amount]  e.g. /payanimtest 500  /payanimtest 5M  /payanimtest 1B
+            dispatcher.register(ClientCommandManager.literal("payanimtest")
+                    .executes(ctx -> {
+                        PayAnimation.start("TestPlayer", "$2.5M");
+                        return 1;
+                    })
+                    .then(ClientCommandManager.argument("amount", StringArgumentType.word())
+                            .executes(ctx -> {
+                                PayAnimation.start("TestPlayer",
+                                        "$" + StringArgumentType.getString(ctx, "amount"));
+                                return 1;
+                            })));
 
-    // ------------------------------------------------------------ amount parsing
-    /** "2.5M" -> 2_500_000, "$1,200" -> 1200, "1B" -> 1e9. Returns 0 if unparseable. */
-    public static double parseAmount(String s) {
+            // /payanimdebug  -> toggle message echo
+            dispatcher.register(ClientCommandManager.literal("payanimdebug")
+                    .executes(ctx -> {
+                        debug = !debug;
+                        ctx.getSource().sendFeedback(Text.literal(TAG + "debug " + (debug ? "ON" : "OFF")
+                                + ". Messages mentioning 'paid' or '$' will be echoed with their match result."));
+                        return 1;
+                    }));
+
+            // /payanimquality low|medium|high  -> turn effects down if the game lags
+            dispatcher.register(ClientCommandManager.literal("payanimquality")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Text.literal(TAG + "quality is "
+                                + names()[PayAnimation.quality] + ". Use /payanimquality low, medium or high."));
+                        return 1;
+                    })
+                    .then(ClientCommandManager.argument("level", StringArgumentType.word())
+                            .executes(ctx -> {
+                                String v = StringArgumentType.getString(ctx, "level").toLowerCase();
+                                int q = switch (v) {
+                                    case "low" -> 0;
+                                    case "medium", "med" -> 1;
+                                    case "high" -> 2;
+                                    default -> -1;
+                                };
+                                if (q < 0) {
+                                    ctx.getSource().sendFeedback(Text.literal(TAG + "use: /payanimquality low, medium or high"));
+                                    return 0;
+                                }
+                                PayAnimation.quality = q;
+                                saveQuality();
+                                ctx.getSource().sendFeedback(Text.literal(TAG + "quality set to " + names()[q]));
+                                return 1;
+                            })));
+        });
+    }
+
+    private static String[] names() {
+        return new String[]{"low", "medium", "high"};
+    }
+
+    private static Path configPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("donutpayanim.txt");
+    }
+
+    private static void loadQuality() {
         try {
-            s = s.replace("$", "").replace(",", "").replace(" ", "").toUpperCase();
-            if (s.isEmpty()) return 0;
-            double mult = 1;
-            char last = s.charAt(s.length() - 1);
-            switch (last) {
-                case 'K' -> mult = 1e3;
-                case 'M' -> mult = 1e6;
-                case 'B' -> mult = 1e9;
-                case 'T' -> mult = 1e12;
-                default -> { }
+            Path p = configPath();
+            if (Files.exists(p)) {
+                int q = Integer.parseInt(Files.readString(p).trim());
+                if (q >= 0 && q <= 2) PayAnimation.quality = q;
             }
-            if (mult != 1) s = s.substring(0, s.length() - 1);
-            return Double.parseDouble(s) * mult;
-        } catch (Exception e) {
-            return 0;
+        } catch (Exception ignored) {
+            // keep the default
         }
     }
 
-    private static int tierOf(double v) {
-        if (v < 1e3) return 0;
-        if (v < 1e6) return 1;
-        if (v < 1e8) return 2;
-        if (v < 1e9) return 3;
-        return 4;
+    private static void saveQuality() {
+        try {
+            Files.writeString(configPath(), Integer.toString(PayAnimation.quality));
+        } catch (Exception ignored) {
+            // not critical
+        }
     }
 
-    // ------------------------------------------------------------------- start
-    public static void start(String name, String amt) {
-        payer = name;
-        amount = amt.startsWith("$") ? amt : "$" + amt;
-        tier = tierOf(parseAmount(amt));
-        totalMs = switch (tier) {
-            case 0 -> 3000;
-            case 1 -> 4500;
-            case 2 -> 5500;
-            case 3 -> 6500;
-            default -> 9000;
-        };
-        startMs = System.currentTimeMillis();
-        flipSoundPlayed = false;
-        slamSoundPlayed = false;
+    private static void handle(String raw, String source, boolean strictStart) {
+        if (raw.startsWith(TAG)) return; // our own debug lines
 
-        Random r = new Random();
-        for (int i = 0; i < MAX_P; i++) {
-            rx[i] = r.nextFloat();
-            rDelay[i] = r.nextFloat() * 1.6f;
-            rSpeed[i] = 0.35f + r.nextFloat() * 0.45f;
-            rPhase[i] = r.nextFloat() * 6.28f;
-            rSize[i] = 3 + r.nextInt(4);
-            rCol[i] = CONFETTI[r.nextInt(CONFETTI.length)];
-        }
-        for (int i = 0; i < SHARDS; i++) {
-            sAng[i] = r.nextFloat() * 6.2832f;
-            sSpeed[i] = 90f + r.nextFloat() * 260f;
-            sPhase[i] = r.nextFloat() * 6.28f;
-            sSize[i] = 3 + r.nextInt(7);
-        }
+        String text = raw.trim();
+        Matcher m = PAID_YOU.matcher(text);
+        boolean found = strictStart ? m.lookingAt() : m.find();
 
-        // cracked-glass pattern radiating from the impact point
-        CRACKS.clear();
-        CRACK_OWNER.clear();
-        int nMain = 18;
-        for (int i = 0; i < nMain; i++) {
-            float ang = i * 6.2832f / nMain + (r.nextFloat() - 0.5f) * 0.25f;
-            int steps = 10 + r.nextInt(8);
-            float[] pts = new float[(steps + 1) * 2];
-            float x = 0, y = 0;
-            for (int st = 1; st <= steps; st++) {
-                ang += (r.nextFloat() - 0.5f) * 0.45f;
-                float len = 0.028f + r.nextFloat() * 0.03f;
-                x += (float) Math.cos(ang) * len;
-                y += (float) Math.sin(ang) * len;
-                pts[st * 2] = x;
-                pts[st * 2 + 1] = y;
-                if (st % 4 == 0 && r.nextFloat() < 0.75f) {
-                    float bAng = ang + (r.nextBoolean() ? -1 : 1) * (0.6f + r.nextFloat() * 0.7f);
-                    int bs = 4 + r.nextInt(4);
-                    float[] bp = new float[(bs + 1) * 2];
-                    float bx = x, by = y;
-                    bp[0] = bx;
-                    bp[1] = by;
-                    for (int q = 1; q <= bs; q++) {
-                        bAng += (r.nextFloat() - 0.5f) * 0.5f;
-                        float bl = 0.02f + r.nextFloat() * 0.02f;
-                        bx += (float) Math.cos(bAng) * bl;
-                        by += (float) Math.sin(bAng) * bl;
-                        bp[q * 2] = bx;
-                        bp[q * 2 + 1] = by;
-                    }
-                    CRACKS.add(bp);
-                    CRACK_OWNER.add(i);
-                }
+        if (debug) {
+            String lower = text.toLowerCase();
+            if (lower.contains("paid") || text.contains("$")) {
+                echo(TAG + source + " | " + (found ? "MATCH" : "no match") + " | " + text
+                        + " | $-codepoints:" + dollarCodepoints(text));
             }
-            CRACKS.add(pts);
-            CRACK_OWNER.add(i);
         }
-        for (int i = 0; i < 14; i++) {
-            float a0 = i * 6.2832f / 14 + (r.nextFloat() - 0.5f) * 0.1f;
-            float a1 = (i + 1) * 6.2832f / 14;
-            float r1 = 0.75f + r.nextFloat() * 0.35f;
-            float[] w = WEDGE[i];
-            w[0] = 0; w[1] = 0;
-            w[2] = (float) Math.cos(a0) * r1; w[3] = (float) Math.sin(a0) * r1;
-            w[4] = (float) Math.cos(a1) * r1; w[5] = (float) Math.sin(a1) * r1;
-            WEDGE_A[i] = 0.03f + r.nextFloat() * 0.09f;
-        }
+        if (!found) return;
 
-        switch (tier) {
-            case 0 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.0f, 1.0f);
-            case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
-            case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
-            case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
-            default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
-        }
-    }
-
-    private static void play(SoundEvent e, float pitch, float vol) {
-        MinecraftClient.getInstance().getSoundManager().play(PositionedSoundInstance.master(e, pitch, vol));
-    }
-
-    // ------------------------------------------------------------------ render
-    public static void render(DrawContext ctx, RenderTickCounter tick) {
-        if (startMs < 0) return;
-        long elapsed = System.currentTimeMillis() - startMs;
-        if (elapsed > totalMs) {
-            startMs = -1;
+        // Ignore public chat ("Name: Bob paid you $1M" or "<Name> ...") so nobody can fake it.
+        String before = text.substring(0, m.start());
+        if (before.contains(":") || before.contains("<")) {
+            if (debug) echo(TAG + "ignored: looks like public chat (text before the match contains ':' or '<')");
             return;
         }
 
-        int sw = ctx.getScaledWindowWidth();
-        int sh = ctx.getScaledWindowHeight();
-        TextRenderer tr = MinecraftClient.getInstance().textRenderer;
+        // Don't double-fire when the server sends both chat + action bar.
+        long now = System.currentTimeMillis();
+        if (now - lastTriggerMs < 1500) return;
+        lastTriggerMs = now;
 
-        float alpha = 1f;
-        long fade = 700;
-        if (elapsed > totalMs - fade) alpha = (totalMs - elapsed) / (float) fade;
-        float t = elapsed / 1000f;
-
-        switch (tier) {
-            case 0 -> {
-                rain(ctx, sw, sh, t, alpha, 14, 0, false);
-                card(ctx, tr, sw, elapsed, alpha, "POCKET CHANGE", 0xC0C0C0, 0xAAAAAA, 150, 50);
-            }
-            case 1 -> {
-                rain(ctx, sw, sh, t, alpha, quality == 0 ? 10 : 40, 0, false);
-                titleCard(ctx, tr, sw, sh, elapsed, alpha, 1, false, GOLD);
-            }
-            case 2 -> {
-                rain(ctx, sw, sh, t, alpha, quality == 0 ? 0 : quality == 1 ? 30 : 60, 1, true);
-                titleCard(ctx, tr, sw, sh, elapsed, alpha, 2, true, EMERALD);
-            }
-            case 3 -> titleCard(ctx, tr, sw, sh, elapsed, alpha, 3, true, GOLD);
-            default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
-        }
+        String name = m.group("name");
+        String amt = "$" + m.group("amount").trim();
+        MinecraftClient.getInstance().execute(() -> PayAnimation.start(name, amt));
     }
 
-    // ------------------------------------------------------ themed title card
-    private record Theme(int faceRgb, int hiRgb, int nearRgb, int farRgb, int outlineRgb, int glowRgb,
-                         int shardLoRgb, int shardHiRgb, int captionRgb, int bgRgb) {}
-
-    private static final Theme GOLD = new Theme(0xFFD84A, 0xFFF6C0, 0xE08A00, 0x6A3200, 0x2A1800,
-            0xFFAA1E, 0xC88A10, 0xFFD84A, 0xFFF0B0, 0x180A00);
-    private static final Theme EMERALD = new Theme(0x55F58A, 0xD8FFE4, 0x1FBF55, 0x063A1C, 0x03200E,
-            0x30E070, 0x14902F, 0x6DFFA0, 0xC8FFD8, 0x041208);
-    private static final Theme DIAMOND = new Theme(0xBFF4FF, 0xFFFFFF, 0x4FB3E8, 0x0B3A66, 0x061A33,
-            0x3AA0FF, 0x2C86C8, 0xBFF4FF, 0xCFEFFF, 0x060E1E);
-
-    private static Item gemItem(Theme th) {
-        return th == DIAMOND ? Items.DIAMOND : th == EMERALD ? Items.EMERALD : Items.GOLD_INGOT;
+    private static void echo(String msg) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        mc.execute(() -> {
+            if (mc.player != null) mc.player.sendMessage(Text.literal(msg), false);
+        });
     }
 
-    private static Item blockItem(Theme th) {
-        return th == DIAMOND ? Items.DIAMOND_BLOCK : th == EMERALD ? Items.EMERALD_BLOCK : Items.GOLD_BLOCK;
-    }
-
-    private static void titleCard(DrawContext ctx, TextRenderer tr, int sw, int sh, long e,
-                                  float alpha, int level, boolean bg, Theme th) {
-        if (e < 0) return;
-        float t = e / 1000f;
-        int a = (int) (alpha * 255);
-        int cx = sw / 2;
-        int cy = (int) (sh * 0.56f);
-
-        if (bg) ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.6f * Math.min(1f, e / 400f)), th.bgRgb()));
-        flash(ctx, sw, sh, e, 0, 350, alpha, th.glowRgb(), 0.5f);
-
-        float pulse = 0.9f + 0.1f * (float) Math.sin(t * 3f);
-        glow(ctx, cx, cy, (int) (sw * (0.25f + 0.07f * level) * pulse),
-                (int) (sh * (0.16f + 0.04f * level) * pulse), a, Math.min(1f, e / 500f), th.glowRgb(), quality == 0 ? 1 : quality == 1 ? 2 : 3);
-
-        flash(ctx, sw, sh, e, SLAM, 250, alpha, 0xFFFFFF, 0.6f);
-        if (th == DIAMOND) pillars(ctx, sw, sh, e, a);
-        screenFx(ctx, sw, sh, e, a, level, th);
-        lightning(ctx, sw, sh, e, a, level, th);
-
-        // slam sound
-        if (e >= SLAM && !slamSoundPlayed) {
-            slamSoundPlayed = true;
-            play(SoundEvents.BLOCK_ANVIL_LAND, 0.6f, 0.7f);
-            play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
-        }
-
-        // screen shake right after the slam
-        float shakeAmp = level >= 3 ? 6f : level == 2 ? 3f : 0f;
-        float dx = 0, dy = 0;
-        if (e >= SLAM && e < SLAM + 450) {
-            float k = 1f - (e - SLAM) / 450f;
-            dx = (float) Math.sin(e * 0.11) * shakeAmp * k;
-            dy = (float) Math.cos(e * 0.17) * shakeAmp * k;
-        }
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(dx, dy);
-
-        // measurements
-        Text amountText = Text.literal(amount).formatted(Formatting.BOLD);
-        int tw = Math.max(1, tr.getWidth(amountText));
-        float base = level >= 3 ? 14f : level == 2 ? 11f : 7f;
-        float scale = Math.min(Math.min(base, sw * 0.85f / tw), sh * 0.38f / 9f);
-        float textH = 9 * scale;
-        int ringY = Math.min(sh - 10, (int) (cy + textH / 2f + 30));
-
-        // ripples along the bottom of the text
-        if (t > 0.5f && quality >= 1) {
-            for (int k = 0; k < (quality == 1 ? 1 : 3); k++) {
-                float ph = ((t - 0.5f - k * 0.6f) % 2.4f) / 2.4f;
-                if (ph < 0) continue;
-                float r = ph * sw * 0.38f;
-                int ra = (int) (a * (1f - ph) * 0.8f);
-                for (int d = 0; d < 360; d += 8) {
-                    double rad = Math.toRadians(d);
-                    int x = (int) (cx + Math.cos(rad) * r);
-                    int y = (int) (ringY + Math.sin(rad) * r * 0.2f);
-                    ctx.fill(x, y, x + 2, y + 2, argbRgb(ra, th.shardHiRgb()));
-                }
+    /** Shows the unicode value of each '$'-like character, in case the server uses a look-alike. */
+    private static String dollarCodepoints(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '$' || c == '\uFF04' || c == '\uFE69' || c == '\uD83D') {
+                sb.append("U+").append(Integer.toHexString(c).toUpperCase()).append(' ');
             }
         }
-
-        // shards + flying 3D items
-        float life = t - SLAM / 1000f;
-        if (life > 0) {
-            int n = Math.min(SHARDS, level * (quality == 0 ? 3 : quality == 1 ? 7 : 12));
-            float sf = sw / 500f;
-            float fadeS = Math.max(0f, 1f - life / 4.5f);
-            for (int i = 0; i < n; i++) {
-                float dist = sSpeed[i] * (1f - (float) Math.exp(-life * 2.2f)) * sf;
-                int x = (int) (cx + Math.cos(sAng[i]) * dist);
-                int y = (int) (cy + Math.sin(sAng[i]) * dist * 0.75f + 12 * life
-                        + Math.sin(life * 2f + sPhase[i]) * 4f);
-                int s = sSize[i];
-                int ai = (int) (a * fadeS);
-                ctx.fill(x, y, x + s, y + s, argbRgb(ai, th.shardHiRgb()));
-            }
-            if (quality >= 2 && level >= 2 && alpha > 0.35f) {
-                int items = level == 2 ? 2 : 4;
-                for (int i = 0; i < items; i++) {
-                    float dist = (60f + sSpeed[i] * 0.9f) * (1f - (float) Math.exp(-life * 1.8f)) * sf;
-                    float x = (float) (cx + Math.cos(sAng[i]) * dist);
-                    float y = (float) (cy + Math.sin(sAng[i]) * dist * 0.7f + 10 * life
-                            + Math.sin(life * 2.5f + sPhase[i]) * 6f);
-                    float sc = 0.7f + sSize[i] / 10f * 0.8f;
-                    drawItemScaled(ctx, new ItemStack(i % 3 == 0 ? blockItem(th) : gemItem(th)), x, y, sc);
-                }
-            }
-        }
-
-        // big 3D blocks flanking the amount (like the crystals in the reference)
-        if (quality >= 1 && level >= 2 && e >= SLAM + 100 && alpha > 0.35f) {
-            float bp = easeOutBack(clamp01((e - SLAM - 100) / 500f));
-            float bob = (float) Math.sin(t * 2f) * 4f;
-            float off = Math.min(tw * scale / 2f + 44f, sw / 2f - 30f);
-            drawItemScaled(ctx, new ItemStack(blockItem(th)), cx - off, cy - 6 + bob, (2.2f + level * 0.5f) * bp);
-            drawItemScaled(ctx, new ItemStack(blockItem(th)), cx + off, cy - 6 - bob, (2.2f + level * 0.5f) * bp);
-        }
-
-        // payer's head (drops in with a bounce) on a gem / coin
-        int headSize = Math.min(40 + level * 12, (int) (sh * 0.16f));
-        float numberTop = cy - textH / 2f;
-        float headCenterY = numberTop - headSize / 2f + 6f;
-        float drop = (1f - easeOutBounce(clamp01((e - 150) / 600f))) * -(sh * 0.3f);
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(cx, headCenterY + drop);
-        if (th == GOLD) disc(ctx, headSize * 0.78f, th, a);
-        else gem(ctx, headSize * 1.0f, headSize * 1.15f, th, a, t);
-        drawHead(ctx, payer, -headSize / 2, -headSize / 2, headSize);
-        ctx.getMatrices().popMatrix();
-
-        if (e >= SLAM) {
-            float np = clamp01((e - SLAM) / 300f);
-            float ns = (1.2f + 0.15f * level) * easeOutBack(np);
-            drawOutlined(ctx, tr, Text.literal("DOLLARS").formatted(Formatting.BOLD),
-                    cx, headCenterY - headSize * 0.95f - 8, ns, 0xFFD21F, 0x3A2400, a);
-        }
-
-        // the amount: spins in like a coin, slams to full size, then gently sways in 3D
-        if (e >= SLAM) {
-            float sp = clamp01((e - SLAM) / 350f);
-            float f = 1f + (1f - easeOutBack(sp)) * 2.2f;
-            float pop = 1f + 0.03f * (float) Math.sin(t * 4f) * sp;
-            float spinIn = (1f - easeOutCubic(clamp01((e - SLAM) / 900f))) * 6.2832f;
-            float sway = 0.35f * (float) Math.sin(t * 1.5f) * clamp01((e - SLAM - 900) / 600f);
-            drawGoldText(ctx, tr, amountText, tw, cx, cy, scale * f * pop, spinIn + sway,
-                    (int) (a * Math.min(1f, sp * 3f)), th);
-
-            // caption
-            float cp = clamp01((e - SLAM - 300) / 300f);
-            if (cp > 0) {
-                int capY = (int) (cy + textH / 2f + 10);
-                ctx.drawCenteredTextWithShadow(tr, Text.literal("PAYMENT RECEIVED"), cx, capY,
-                        argbRgb((int) (a * cp), th.captionRgb()));
-                ctx.drawCenteredTextWithShadow(tr, Text.literal("from " + payer), cx, capY + 11,
-                        argb((int) (a * cp), 0xDD, 0xDD, 0xDD));
-            }
-
-            // glints sweeping across the text
-            if (sp >= 1f) {
-                for (int i = 0; i < 3; i++) {
-                    float ph = (t * 0.8f + i * 0.33f) % 1f;
-                    int gx = (int) (cx - tw * scale / 2f + ph * tw * scale);
-                    int gy = (int) (cy + Math.sin(i * 2.1f) * textH * 0.3f);
-                    int ga = (int) (a * Math.sin(ph * Math.PI));
-                    ctx.fill(gx - 1, gy - 5, gx + 1, gy + 5, argb(ga, 255, 255, 255));
-                    ctx.fill(gx - 5, gy - 1, gx + 5, gy + 1, argb(ga, 255, 255, 255));
-                }
-            }
-        }
-
-        ctx.getMatrices().popMatrix();
-
-        // cracked-glass lines over everything
-        cracks(ctx, sw, sh, e, a, level, th);
-    }
-
-    // ---------------------------------------------------- full-screen effects
-    /** Color wash, vignette, light rays and glass-wedge tint: changes how the whole screen looks. */
-    private static void screenFx(DrawContext ctx, int sw, int sh, long e, int a, int level, Theme th) {
-        float t = e / 1000f;
-        int cx = sw / 2;
-        int cy = (int) (sh * 0.56f);
-
-        float wash = clamp01((e - SLAM + 200) / 400f) * (0.10f + 0.04f * level)
-                * (0.8f + 0.2f * (float) Math.sin(t * 5f));
-        ctx.fill(0, 0, sw, sh, argbRgb((int) (a * wash), th.glowRgb()));
-
-        int step = Math.max(2, Math.min(sw, sh) / 28);
-        int va = (int) (a * 0.07f * clamp01(e / 500f));
-        int vLayers = quality == 0 ? 2 : quality == 1 ? 4 : 8;
-        for (int k = 0; k < vLayers; k++) {
-            int b = (k + 1) * step * 8 / vLayers;
-            ctx.fill(0, 0, sw, b, argbRgb(va, th.bgRgb()));
-            ctx.fill(0, sh - b, sw, sh, argbRgb(va, th.bgRgb()));
-            ctx.fill(0, b, b, sh - b, argbRgb(va, th.bgRgb()));
-            ctx.fill(sw - b, b, sw, sh - b, argbRgb(va, th.bgRgb()));
-        }
-
-        if (quality >= 2 && level >= 2 && e >= SLAM) {
-            float wp = clamp01((e - SLAM) / 400f);
-            for (int i = 0; i < 14; i += 2) {
-                float[] w = WEDGE[i];
-                int col = argb((int) (a * WEDGE_A[i] * wp), 255, 255, 255);
-                fillTri(ctx, cx + w[0] * sw, cy + w[1] * sh, cx + w[2] * sw, cy + w[3] * sh,
-                        cx + w[4] * sw, cy + w[5] * sh, col);
-            }
-            float rp = clamp01((e - SLAM) / 600f);
-            for (int i = 0; i < 16; i++) {
-                double ang = i * 0.3927 + t * 0.15;
-                float r0 = 0.08f * sw;
-                float r1 = (0.35f + 0.5f * rp) * sw;
-                line(ctx, (float) (cx + Math.cos(ang) * r0), (float) (cy + Math.sin(ang) * r0),
-                        (float) (cx + Math.cos(ang) * r1), (float) (cy + Math.sin(ang) * r1),
-                        4, argbRgb((int) (a * 0.06f * rp), th.hiRgb()), 5);
-            }
-        }
-    }
-
-    /** Jagged flickering bolts from the top of the screen to the impact point. */
-    private static void lightning(DrawContext ctx, int sw, int sh, long e, int a, int level, Theme th) {
-        if (quality == 0) return;
-        boolean active = (e >= SLAM - 80 && e < SLAM + 800)
-                || (level >= 3 && e > SLAM + 1500 && (e % 1800) < 200);
-        if (!active) return;
-        Random r = new Random((e / 70) * 7919L + 13);
-        int bolts = quality == 1 ? 1 : (level >= 3 ? 3 : 2);
-        int cx = sw / 2;
-        int cy = (int) (sh * 0.56f);
-        for (int b = 0; b < bolts; b++) {
-            float x = r.nextFloat() * sw;
-            float tx = cx + (r.nextFloat() - 0.5f) * sw * 0.4f;
-            float ty = cy + (r.nextFloat() - 0.5f) * sh * 0.2f;
-            int segs = 14;
-            float px = x, py = 0;
-            for (int s = 1; s <= segs; s++) {
-                float f = s / (float) segs;
-                float nx = x + (tx - x) * f + (s == segs ? 0 : (r.nextFloat() - 0.5f) * sw * 0.08f);
-                float ny = ty * f;
-                line(ctx, px, py, nx, ny, 7, argbRgb((int) (a * 0.35f), th.glowRgb()), 5);
-                line(ctx, px, py, nx, ny, 2, argb((int) (a * 0.95f), 255, 255, 255), 2);
-                px = nx;
-                py = ny;
-            }
-        }
-    }
-
-    /** Glass cracks growing out of the impact point. */
-    private static void cracks(DrawContext ctx, int sw, int sh, long e, int a, int level, Theme th) {
-        if (e < SLAM) return;
-        float p = easeOutCubic(clamp01((e - SLAM) / 600f));
-        int mains = quality == 0 ? 0 : quality == 1 ? 6 : (level >= 3 ? 14 : level == 2 ? 10 : 6);
-        int cx = sw / 2;
-        int cy = (int) (sh * 0.56f);
-        for (int i = 0; i < CRACKS.size(); i++) {
-            if (CRACK_OWNER.get(i) >= mains) continue;
-            float[] pts = CRACKS.get(i);
-            int segs = pts.length / 2 - 1;
-            float vis = p * segs;
-            for (int s = 0; s < segs && s < vis; s++) {
-                float f = Math.min(1f, vis - s);
-                float x0 = cx + pts[s * 2] * sw;
-                float y0 = cy + pts[s * 2 + 1] * sh;
-                float x1 = x0 + (cx + pts[s * 2 + 2] * sw - x0) * f;
-                float y1 = y0 + (cy + pts[s * 2 + 3] * sh - y0) * f;
-                if (quality >= 2 && level >= 2) line(ctx, x0, y0, x1, y1, 6, argbRgb((int) (a * 0.20f), th.glowRgb()), 6);
-                line(ctx, x0, y0, x1, y1, 2, argb((int) (a * 0.95f), 255, 255, 255), 2);
-            }
-        }
-    }
-
-    /** A line as a single rotated rectangle (1 draw call instead of dozens). */
-    private static void line(DrawContext ctx, float x0, float y0, float x1, float y1,
-                             int size, int color, int step) {
-        float dx = x1 - x0;
-        float dy = y1 - y0;
-        float len = (float) Math.sqrt(dx * dx + dy * dy);
-        if (len < 0.5f) return;
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(x0, y0);
-        ctx.getMatrices().rotate((float) Math.atan2(dy, dx));
-        ctx.fill(0, -size / 2, (int) Math.ceil(len), -size / 2 + size, color);
-        ctx.getMatrices().popMatrix();
-    }
-
-    private static void fillTri(DrawContext ctx, float x0, float y0, float x1, float y1,
-                                float x2, float y2, int color) {
-        float[] xs = {x0, x1, x2};
-        float[] ys = {y0, y1, y2};
-        int minY = (int) Math.min(y0, Math.min(y1, y2));
-        int maxY = (int) Math.max(y0, Math.max(y1, y2));
-        for (int y = minY; y < maxY; y += 6) {
-            float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE;
-            for (int i = 0; i < 3; i++) {
-                int j = (i + 1) % 3;
-                float ya = ys[i], yb = ys[j];
-                if (ya == yb) continue;
-                if (y >= Math.min(ya, yb) && y < Math.max(ya, yb)) {
-                    float x = xs[i] + (y - ya) * (xs[j] - xs[i]) / (yb - ya);
-                    lo = Math.min(lo, x);
-                    hi = Math.max(hi, x);
-                }
-            }
-            if (hi > lo) ctx.fill((int) lo, y, (int) hi, y + 6, color);
-        }
-    }
-
-    /** Giant 3D text: outline, layers of depth, themed face, light edge. {@code yaw} turns it in 3D. */
-    private static void drawGoldText(DrawContext ctx, TextRenderer tr, Text txt, int tw,
-                                     float cx, float cy, float scale, float yaw, int a, Theme th) {
-        if (a <= 4) return;
-        float cosY = (float) Math.cos(yaw);
-        float sinY = (float) Math.sin(yaw);
-        float sx = scale * cosY;
-        float minSx = scale * 0.04f;
-        if (Math.abs(sx) < minSx) sx = cosY < 0 ? -minSx : minSx;
-        int x0 = -tw / 2;
-        int y0 = -4;
-
-        // outline
-        float o = Math.max(1f, scale * 0.16f);
-        for (int ox = -1; quality >= 1 && ox <= 1; ox += 2) {
-            for (int oy = -1; oy <= 1; oy += 2) {
-                textLayer(ctx, tr, txt, cx + ox * o, cy + oy * o, sx, scale, x0, y0,
-                        argbRgb(a, th.outlineRgb()));
-            }
-        }
-        // depth (back to front); the extrusion swings sideways as the text turns
-        int layers = quality == 0 ? 3 : quality == 1 ? 5 : 7;
-        float step = scale * 0.98f / layers;
-        for (int layer = layers; layer >= 1; layer--) {
-            float k = (layer - 1) / (float) Math.max(1, layers - 1); // 0 near the face, 1 far
-            int col = lerpRgb(th.nearRgb(), th.farRgb(), k);
-            textLayer(ctx, tr, txt,
-                    cx + layer * step * (0.8f + 3.0f * sinY), cy + layer * step * 0.8f,
-                    sx, scale, x0, y0, argbRgb(a, col));
-        }
-        // face + highlight
-        textLayer(ctx, tr, txt, cx, cy, sx, scale, x0, y0, argbRgb(a, th.faceRgb()));
-        textLayer(ctx, tr, txt, cx - scale * 0.07f, cy - scale * 0.07f, sx, scale, x0, y0,
-                argbRgb((int) (a * 0.45f), th.hiRgb()));
-    }
-
-    private static void textLayer(DrawContext ctx, TextRenderer tr, Text txt, float px, float py,
-                                  float scaleX, float scaleY, int x0, int y0, int color) {
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(px, py);
-        ctx.getMatrices().scale(scaleX, scaleY);
-        ctx.drawText(tr, txt, x0, y0, color, false);
-        ctx.getMatrices().popMatrix();
-    }
-
-    private static void drawOutlined(DrawContext ctx, TextRenderer tr, Text txt, float cx, float cy,
-                                     float scale, int fillRgb, int outlineRgb, int a) {
-        int w = tr.getWidth(txt);
-        float o = Math.max(1f, scale * 0.6f);
-        float[][] offs = {{-o, 0}, {o, 0}, {0, -o}, {0, o}, {-o, -o}, {o, o}, {-o, o}, {o, -o}};
-        for (float[] off : offs) {
-            textLayer(ctx, tr, txt, cx + off[0], cy + off[1], scale, scale, -w / 2, -4, argbRgb(a, outlineRgb));
-        }
-        textLayer(ctx, tr, txt, cx, cy, scale, scale, -w / 2, -4, argbRgb(a, fillRgb));
-    }
-
-    /** A real 3D item/block icon (the game's own model), centered at x,y and scaled. */
-    private static void drawItemScaled(DrawContext ctx, ItemStack stack, float x, float y, float scale) {
-        if (scale <= 0.01f) return;
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(x, y);
-        ctx.getMatrices().scale(scale, scale);
-        ctx.drawItem(stack, -8, -8);
-        ctx.getMatrices().popMatrix();
-    }
-
-    /** Faceted gem behind the head (diamond / emerald). Origin at the matrix origin. */
-    private static void gem(DrawContext ctx, float w, float h, Theme th, int a, float t) {
-        int H = (int) h;
-        int W = (int) w;
-        for (int y = -H; y < H; y += 4) {
-            float f = Math.abs((float) y / H);
-            int half = (int) (W * (1f - f * 0.85f));
-            ctx.fill(-half, y, 0, y + 4, argbRgb((int) (a * 0.92f), th.faceRgb()));
-            ctx.fill(0, y, half, y + 4, argbRgb((int) (a * 0.92f), th.nearRgb()));
-        }
-        // facet lines
-        ctx.fill(-1, -H, 1, H, argb((int) (a * 0.6f), 255, 255, 255));
-        ctx.fill(-W / 2, -H / 3, W / 2, -H / 3 + 1, argb((int) (a * 0.45f), 255, 255, 255));
-        ctx.fill(-W / 2, H / 3, W / 2, H / 3 + 1, argb((int) (a * 0.3f), 255, 255, 255));
-        // rainbow refraction sparkles
-        for (int i = 0; i < 6; i++) {
-            float hue = (t * 0.5f + i * 0.17f) % 1f;
-            int r = (int) (255 * (0.5f + 0.5f * Math.sin(6.2832f * hue)));
-            int g = (int) (255 * (0.5f + 0.5f * Math.sin(6.2832f * (hue + 0.33f))));
-            int b = (int) (255 * (0.5f + 0.5f * Math.sin(6.2832f * (hue + 0.66f))));
-            double ang = i * 1.05 + t * 0.7;
-            int x = (int) (Math.cos(ang) * W * 0.55);
-            int y = (int) (Math.sin(ang) * H * 0.55);
-            ctx.fill(x, y, x + 4, y + 4, argb(a, r, g, b));
-        }
-    }
-
-    /** Gold coin disc behind the head. */
-    private static void disc(DrawContext ctx, float r, Theme th, int a) {
-        int R = (int) r;
-        for (int pass = 0; pass < 2; pass++) {
-            int rr = pass == 0 ? R + 4 : R;
-            int col = pass == 0 ? th.nearRgb() : th.faceRgb();
-            for (int y = -rr; y < rr; y += 4) {
-                int half = (int) Math.sqrt(Math.max(0, (double) rr * rr - (double) y * y));
-                ctx.fill(-half, y, half, y + 4, argbRgb((int) (a * 0.9f), col));
-            }
-        }
-    }
-
-    /** Blue crystal pillars rising behind a diamond-tier card. */
-    private static void pillars(DrawContext ctx, int sw, int sh, long e, int a) {
-        float[] xs = {0.04f, 0.14f, 0.24f, 0.70f, 0.80f, 0.90f};
-        float[] hs = {0.55f, 0.35f, 0.70f, 0.65f, 0.40f, 0.60f};
-        for (int i = 0; i < xs.length; i++) {
-            float grow = easeOutCubic(clamp01((e - i * 90L) / 700f));
-            int ph = (int) (hs[i] * sh * grow);
-            int pw = (int) (sw * 0.06f);
-            int x = (int) (xs[i] * sw);
-            if (ph < 3) continue;
-            ctx.fill(x, sh - ph, x + pw, sh, argb((int) (a * 0.35f), 40, 120, 210));
-            ctx.fill(x, sh - ph, x + Math.max(2, pw / 5), sh, argb((int) (a * 0.5f), 140, 210, 255));
-            ctx.fill(x, sh - ph, x + pw, sh - ph + 3, argb((int) (a * 0.6f), 200, 240, 255));
-        }
-    }
-
-    /** The payer's skin face if we can find them in the tab list, else a pixel head. */
-    private static void drawHead(DrawContext ctx, String name, int x, int y, int size) {
-        ClientPlayNetworkHandler nh = MinecraftClient.getInstance().getNetworkHandler();
-        PlayerListEntry entry = nh == null ? null : nh.getPlayerListEntry(name);
-        if (entry != null) {
-            PlayerSkinDrawer.draw(ctx, entry.getSkinTextures(), x, y, size);
-            return;
-        }
-        int cell = Math.max(1, size / 8);
-        for (int r = 0; r < 8; r++) {
-            for (int c = 0; c < 8; c++) {
-                int col = switch (HEAD[r].charAt(c)) {
-                    case 'h' -> 0x3A2A1A;
-                    case 's' -> 0xE0AC82;
-                    case 'k' -> 0x222222;
-                    case 'm' -> 0x9A4A3A;
-                    default -> 0xFF00FF;
-                };
-                ctx.fill(x + c * cell, y + r * cell, x + (c + 1) * cell, y + (r + 1) * cell,
-                        0xFF000000 | col);
-            }
-        }
-    }
-
-    /** Soft golden light behind the text (stacked translucent ellipses). */
-    private static void glow(DrawContext ctx, int cx, int cy, int rx, int ry, int a, float ramp, int rgb, int layers) {
-        for (int i = 0; i < layers; i++) {
-            float k = 1f - i * 0.28f;
-            int w = (int) (rx * k);
-            int h = (int) (ry * k);
-            if (h < 2) continue;
-            int la = (int) (a * ramp * 0.12f);
-            for (int y = -h; y < h; y += 6) {
-                float f = (float) y / h;
-                int half = (int) (w * Math.sqrt(Math.max(0f, 1f - f * f)));
-                ctx.fill(cx - half, cy + y, cx + half, cy + y + 6, argbRgb(la, rgb));
-            }
-        }
-    }
-
-    // ------------------------------------------------------ tier 4: the big one
-    private static void ragsToRiches(DrawContext ctx, TextRenderer tr, int sw, int sh, long elapsed, float alpha) {
-        final long RAIN_START = 1500;
-        final long FLIP = 2600;
-        float t = elapsed / 1000f;
-        boolean rich = elapsed >= FLIP;
-
-        // dim "night" backdrop while he's poor, lighter once he's rich
-        float dim = rich ? 0.12f : 0.45f;
-        ctx.fill(0, 0, sw, sh, argb((int) (alpha * 255 * dim), 0, 0, 12));
-
-        // rain of bills ramps up after RAIN_START
-        if (elapsed >= RAIN_START) {
-            float ramp = Math.min(1f, (elapsed - RAIN_START) / 1200f);
-            rain(ctx, sw, sh, t - RAIN_START / 1000f, alpha, (int) ((quality == 0 ? 30 : quality == 1 ? 50 : 90) * ramp), 1, true);
-        }
-
-        // transformation flash + sound
-        if (rich && !flipSoundPlayed) {
-            flipSoundPlayed = true;
-            play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
-            play(SoundEvents.ENTITY_VILLAGER_CELEBRATE, 1.0f, 1.0f);
-        }
-        flash(ctx, sw, sh, elapsed, FLIP, 450, alpha, 0xFFFFFF, 0.9f);
-
-        // the man
-        int px = 5;
-        int spriteH = RAGGED.length * px;
-        int spriteW = 16 * px;
-        int manX = sw / 2 - spriteW / 2 + 30;
-        float bob = rich ? -Math.abs((float) Math.sin(t * 6f)) * 14f : (float) Math.sin(t * 2f) * 1.5f;
-        int manY = (int) (sh - spriteH - 14 + bob);
-        float ma = rich ? alpha * Math.max(0.3f, 1f - Math.max(0f, elapsed - FLIP - 800) / 800f) : alpha;
-        drawSprite(ctx, rich ? RICH : RAGGED, manX, manY, px, ma);
-
-        // cardboard sign on a stick
-        int sgW = 64, sgH = 38;
-        int sgX = manX - sgW - 14;
-        int sgY = manY + 40;
-        int a = (int) (ma * 255);
-        ctx.fill(sgX + sgW / 2 - 2, sgY + sgH, sgX + sgW / 2 + 2, manY + spriteH, argb(a, 0x6B, 0x4A, 0x2A));
-        int board = rich ? argb(a, 0xFF, 0xC8, 0x2E) : argb(a, 0xB0, 0x8A, 0x5A);
-        ctx.fill(sgX, sgY, sgX + sgW, sgY + sgH, board);
-        ctx.fill(sgX, sgY, sgX + sgW, sgY + 1, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX, sgY + sgH - 1, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX, sgY, sgX + 1, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX + sgW - 1, sgY, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        String l1, l2;
-        if (rich) { l1 = "THANKS"; l2 = "BOSS!"; }
-        else if (elapsed >= RAIN_START) { l1 = "WAIT..."; l2 = "WHAT?!"; }
-        else { l1 = "SPARE"; l2 = "CHANGE?"; }
-        int ink = argb(a, 0x22, 0x18, 0x10);
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(l1), sgX + sgW / 2, sgY + 8, ink);
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(l2), sgX + sgW / 2, sgY + 21, ink);
-
-        // speech bubble once he's rich
-        if (elapsed >= FLIP + 400) {
-            String say = "I'M RICH!!!";
-            int bw = tr.getWidth(say) + 12;
-            int bxp = manX + spriteW / 2 - bw / 2;
-            int byp = manY - 26;
-            ctx.fill(bxp, byp, bxp + bw, byp + 18, argb(a, 255, 255, 255));
-            ctx.fill(manX + spriteW / 2 - 2, byp + 18, manX + spriteW / 2 + 2, byp + 22, argb(a, 255, 255, 255));
-            ctx.drawCenteredTextWithShadow(tr, Text.literal(say), bxp + bw / 2, byp + 5, argb(a, 0x22, 0x22, 0x22));
-        }
-
-        // giant gold amount card after the flip
-        if (elapsed >= FLIP) {
-            titleCard(ctx, tr, sw, sh, elapsed - FLIP, alpha, 3, false, DIAMOND);
-        }
-    }
-
-    // --------------------------------------------------------------- helpers
-    /** Falling objects. kind 0 = coins, 1 = dollar bills, 2 = confetti. */
-    private static void rain(DrawContext ctx, int sw, int sh, float t, float alpha,
-                             int count, int kind, boolean loop) {
-        count = Math.min(count, MAX_P);
-        for (int i = 0; i < count; i++) {
-            float local = t - rDelay[i];
-            if (local < 0) continue;
-            float y = loop ? ((local * rSpeed[i]) % 1.15f) - 0.08f : -0.05f + local * rSpeed[i];
-            if (y > 1.05f) continue;
-            int x = (int) (rx[i] * sw + Math.sin(local * 3 + rPhase[i]) * (kind == 0 ? 6 : 14));
-            int yy = (int) (y * sh);
-            int s = rSize[i];
-            int a = (int) (alpha * 255);
-            switch (kind) {
-                case 0 -> {
-                    ctx.fill(x, yy, x + s, yy + s, argb(a, 0xFF, 0xC8, 0x2E));
-                    ctx.fill(x, yy, x + s - 1, yy + s - 1, argb(a, 0xFF, 0xE9, 0x7A));
-                }
-                case 1 -> {
-                    int w = 10, h = 5;
-                    ctx.fill(x, yy, x + w, yy + h, argb(a, 0x2E, 0x8B, 0x3A));
-                    ctx.fill(x + 1, yy + 1, x + w - 1, yy + h - 1, argb(a, 0x6B, 0xD0, 0x7A));
-                }
-                default -> ctx.fill(x, yy, x + s, yy + s, argb(a, (rCol[i] >> 16) & 255, (rCol[i] >> 8) & 255, rCol[i] & 255));
-            }
-        }
-    }
-
-    private static void flash(DrawContext ctx, int sw, int sh, long elapsed, long at, long dur,
-                              float alpha, int rgb, float strength) {
-        long e = elapsed - at;
-        if (e < 0 || e > dur) return;
-        float f = 1f - e / (float) dur;
-        ctx.fill(0, 0, sw, sh, argb((int) (alpha * f * strength * 255),
-                (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255));
-    }
-
-    private static void drawSprite(DrawContext ctx, String[] rows, int x, int y, int px, float alpha) {
-        int a = (int) (alpha * 255);
-        for (int r = 0; r < rows.length; r++) {
-            String row = rows[r];
-            int c = 0;
-            while (c < row.length()) {
-                char ch = row.charAt(c);
-                int end = c + 1;
-                while (end < row.length() && row.charAt(end) == ch) end++;
-                int col = paletteColor(ch);
-                if (col >= 0) {
-                    ctx.fill(x + c * px, y + r * px, x + end * px, y + (r + 1) * px,
-                            argb(a, (col >> 16) & 255, (col >> 8) & 255, col & 255));
-                }
-                c = end;
-            }
-        }
-    }
-
-    private static int paletteColor(char ch) {
-        return switch (ch) {
-            case 'b' -> 0x5A4A3A;
-            case 's' -> 0xE0AC82;
-            case 'd' -> 0x4A3A2A;
-            case 'c' -> 0x6B6B55;
-            case 'r' -> 0x9A4A3A;
-            case 'p' -> 0x44485A;
-            case 'o' -> 0x2A2A2A;
-            case 'k' -> 0x111111;
-            case 'h' -> 0x111111;
-            case 'y' -> 0x000000;
-            case 'w' -> 0xFFFFFF;
-            case 't' -> 0xCC2222;
-            case 'g' -> 0xFFC82E;
-            case 'C', 'P' -> 0x1A1A2A;
-            default -> -1; // '.' = transparent
-        };
-    }
-
-    /** Small top-center card (used for the tiny tier). {@code e} is ms since the card started. */
-    private static void card(DrawContext ctx, TextRenderer tr, int sw, long e, float alpha,
-                             String title, int accentRgb, int amountRgb, int cardW, int cardH) {
-        if (e < 0) return;
-        float slide = Math.min(1f, e / 450f);
-        float ease = 1f - (float) Math.pow(1f - slide, 3);
-        int cardX = (sw - cardW) / 2;
-        int restY = 24;
-        int cardY = (int) (-cardH + (restY + cardH) * ease);
-        int a = (int) (alpha * 255);
-
-        int ar = (accentRgb >> 16) & 255, ag = (accentRgb >> 8) & 255, ab = accentRgb & 255;
-        ctx.fill(cardX + 2, cardY + 2, cardX + cardW + 2, cardY + cardH + 2, argb((int) (a * 0.35f), 0, 0, 0));
-        ctx.fill(cardX, cardY, cardX + cardW, cardY + cardH, argb((int) (a * 0.92f), 0x16, 0x14, 0x1C));
-        int border = argb(a, ar, ag, ab);
-        ctx.fill(cardX, cardY, cardX + cardW, cardY + 1, border);
-        ctx.fill(cardX, cardY + cardH - 1, cardX + cardW, cardY + cardH, border);
-        ctx.fill(cardX, cardY, cardX + 1, cardY + cardH, border);
-        ctx.fill(cardX + cardW - 1, cardY, cardX + cardW, cardY + cardH, border);
-
-        int cx = cardX + cardW / 2;
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(title), cx, cardY + 7, argb(a, ar, ag, ab));
-
-        float pop = Math.min(1f, Math.max(0f, (e - 250) / 350f));
-        float scale = 1f + 0.5f * (float) Math.sin(pop * Math.PI) + 0.5f * pop;
-        ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(cx, cardY + 22);
-        ctx.getMatrices().scale(scale, scale);
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(amount), 0, 0,
-                argb(a, (amountRgb >> 16) & 255, (amountRgb >> 8) & 255, amountRgb & 255));
-        ctx.getMatrices().popMatrix();
-
-        ctx.drawCenteredTextWithShadow(tr, Text.literal("from " + payer), cx, cardY + cardH - 14,
-                argb(a, 0xDD, 0xDD, 0xDD));
-    }
-
-    // ------------------------------------------------------------- math/color
-    private static float clamp01(float v) {
-        return Math.max(0f, Math.min(1f, v));
-    }
-
-    private static float easeOutCubic(float x) {
-        float p = 1f - x;
-        return 1f - p * p * p;
-    }
-
-    private static int lerpRgb(int c1, int c2, float k) {
-        int r = (int) (((c1 >> 16) & 255) + (((c2 >> 16) & 255) - ((c1 >> 16) & 255)) * k);
-        int g = (int) (((c1 >> 8) & 255) + (((c2 >> 8) & 255) - ((c1 >> 8) & 255)) * k);
-        int b = (int) ((c1 & 255) + ((c2 & 255) - (c1 & 255)) * k);
-        return (r << 16) | (g << 8) | b;
-    }
-
-    private static float easeOutBack(float x) {
-        float c1 = 1.70158f;
-        float c3 = c1 + 1f;
-        float p = x - 1f;
-        return 1f + c3 * p * p * p + c1 * p * p;
-    }
-
-    private static float easeOutBounce(float x) {
-        float n1 = 7.5625f, d1 = 2.75f;
-        if (x < 1f / d1) return n1 * x * x;
-        if (x < 2f / d1) { x -= 1.5f / d1; return n1 * x * x + 0.75f; }
-        if (x < 2.5f / d1) { x -= 2.25f / d1; return n1 * x * x + 0.9375f; }
-        x -= 2.625f / d1;
-        return n1 * x * x + 0.984375f;
-    }
-
-    private static int argbRgb(int a, int rgb) {
-        return argb(a, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
-    }
-
-    private static int argb(int a, int r, int g, int b) {
-        a = Math.max(0, Math.min(255, a));
-        r = Math.max(0, Math.min(255, r));
-        g = Math.max(0, Math.min(255, g));
-        b = Math.max(0, Math.min(255, b));
-        return (a << 24) | (r << 16) | (g << 8) | b;
+        return sb.length() == 0 ? "none" : sb.toString().trim();
     }
 }
