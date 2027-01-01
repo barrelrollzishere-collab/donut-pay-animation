@@ -1272,7 +1272,7 @@ public final class PayAnimation {
                         play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
                     }
                     float pop = 1f + 1.2f * (1f - easeOutCubic(clamp01((elapsed - LAND) / 250f)));
-                    float txs = Math.min(4f, R / (float) Math.max(1, tr.getWidth("RED!"))) * pop;
+                    float txs = Math.min(4f, R / (float) Math.max(1, tr.getWidth(Text.literal("RED!").formatted(Formatting.BOLD)))) * pop;
                     drawOutlined(ctx, tr, Text.literal("RED!").formatted(Formatting.BOLD),
                             cx, cy, txs, 0xFF3030, 0xFFFFFF, a);
                 }
@@ -1702,8 +1702,8 @@ public final class PayAnimation {
             String shown = full.substring(0, chars);
             String cursor = ((elapsed / 250) % 2 == 0 && chars < full.length()) ? "_" : "";
             Text txt = Text.literal(shown + cursor).formatted(Formatting.BOLD);
-            int fullW = Math.max(1, tr.getWidth(full));
-            float scale = Math.min(4f * Math.max(1f, sh / 270f), sw * 0.9f / fullW);
+            int fullW = Math.max(1, tr.getWidth(Text.literal(full).formatted(Formatting.BOLD)));
+            float scale = Math.min(4f * Math.max(1f, sh / 270f), sw * 0.8f / fullW);
             int w = tr.getWidth(txt);
             float left = cx - fullW * scale / 2f;
             float shake = elapsed > 2000 ? (elapsed - 2000) / 1000f * 1.6f : 0f;
