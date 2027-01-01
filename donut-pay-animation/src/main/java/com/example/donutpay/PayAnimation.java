@@ -51,6 +51,7 @@ public final class PayAnimation {
     private static boolean slamSoundPlayed = false;
     private static int lastTick = -1;
     private static boolean toll1 = false, toll2 = false, whiteSound = false;
+    private static long lastClickMs = 0;
     /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
     public static int quality = 1;
 
@@ -268,13 +269,27 @@ public final class PayAnimation {
         }
     }
 
+    /** 1000 -> "1K", 1500000 -> "1.5M", 2000000000 -> "2B", 999999 -> "1M". */
+    public static String shortNumber(double v) {
+        String[] units = {"", "K", "M", "B", "T"};
+        int u = 0;
+        double x = v;
+        while (u < units.length - 1 && Math.round(x * 100.0) / 100.0 >= 1000.0) {
+            x /= 1000.0;
+            u++;
+        }
+        x = Math.round(x * 100.0) / 100.0;
+        String num = (x == Math.floor(x)) ? Long.toString((long) x) : Double.toString(x);
+        return num + units[u];
+    }
+
     private static int tierOf(double v) {
         if (v < 1e3) return 0;
         if (v < 1e6) return 1;
         if (v < 1e8) return 2;
-        if (v < 1e9) return 3;
-        if (v < 5e9) return 4;
-        return 5;
+        if (v < 1e9) return 4;   // $100M - $999M: homeless duck
+        if (v < 5e9) return 5;   // $1B - $4.99B: netherite
+        return 6;                // $5B and up: all in on red
     }
 
     // ------------------------------------------------------------------- start
@@ -290,7 +305,7 @@ public final class PayAnimation {
 
     private static void begin(String name, String amt) {
         payer = name;
-        amount = amt.startsWith("$") ? amt : "$" + amt;
+        amount = "$" + shortNumber(parseAmount(amt));
         tier = tierOf(parseAmount(amt));
         if (tier == 0) return; // no animation for $999 and under
         totalMs = switch (tier) {
@@ -299,7 +314,8 @@ public final class PayAnimation {
             case 2 -> 5500;
             case 3 -> 6500;
             case 4 -> 9000;
-            default -> 11500;
+            case 5 -> 11500;
+            default -> 15500;
         };
         startMs = System.currentTimeMillis();
         flipSoundPlayed = false;
@@ -379,7 +395,7 @@ public final class PayAnimation {
             case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
             case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
-            case 5 -> { } // the clock ticks start the sound
+            case 5, 6 -> { } // their intros start their own sounds
             default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
         }
     }
@@ -423,6 +439,7 @@ public final class PayAnimation {
             }
             case 3 -> titleCard(ctx, tr, sw, sh, elapsed, alpha, 3, true, GOLD);
             case 5 -> netheriteIntro(ctx, tr, sw, sh, elapsed, alpha);
+            case 6 -> casinoIntro(ctx, tr, sw, sh, elapsed, alpha);
             default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
         }
     }
@@ -442,12 +459,18 @@ public final class PayAnimation {
     private static final Theme NETHERITE = new Theme(0x7A6D75, 0xC9B9C1, 0x4A4046, 0x120F11, 0x000000,
             0xFF6A1F, 0x3E363B, 0xB8A9B0, 0xE6D2C8, 0x0A0505);
 
+    // $10B and up: all in on red, and the prize is elytras (lavender wings)
+    private static final Theme ELYTRA = new Theme(0xCFC8FF, 0xFFFFFF, 0x7A5FD0, 0x1C1438, 0x0A0616,
+            0x9A7CFF, 0x6A55B8, 0xE0D8FF, 0xE8E0FF, 0x0A0716);
+
     private static Item gemItem(Theme th) {
+        if (th == ELYTRA) return Items.ELYTRA;
         return th == NETHERITE ? Items.NETHERITE_INGOT : th == DIAMOND ? Items.DIAMOND
                 : th == EMERALD ? Items.EMERALD : Items.GOLD_INGOT;
     }
 
     private static Item blockItem(Theme th) {
+        if (th == ELYTRA) return Items.ELYTRA;
         return th == NETHERITE ? Items.NETHERITE_BLOCK : th == DIAMOND ? Items.DIAMOND_BLOCK
                 : th == EMERALD ? Items.EMERALD_BLOCK : Items.GOLD_BLOCK;
     }
@@ -468,7 +491,7 @@ public final class PayAnimation {
                 (int) (sh * (0.16f + 0.04f * level) * pulse), a, Math.min(1f, e / 500f), th.glowRgb(), quality == 0 ? 1 : quality == 1 ? 2 : 3);
 
         flash(ctx, sw, sh, e, SLAM, 250, alpha, 0xFFFFFF, 0.6f);
-        if (th == DIAMOND || th == NETHERITE) pillars(ctx, sw, sh, e, a, th);
+        if (th == DIAMOND || th == NETHERITE || th == ELYTRA) pillars(ctx, sw, sh, e, a, th);
         screenFx(ctx, sw, sh, e, a, level, th);
         lightning(ctx, sw, sh, e, a, level, th);
 
@@ -1045,6 +1068,255 @@ public final class PayAnimation {
         }
     }
 
+
+    // ---------------------------------------- tier 6 ($10B+): all in on red, elytras
+    private static final int POCKETS = 37;
+    private static final String[] ELYTRA_L = {
+            "..........jjjjjjjjjj",
+            "......jjjjLLLLLLLLLj",
+            "....jjLLLLLLmmmmmmmj",
+            "...jLLLmmmmmmmmmmmmj",
+            "..jLLmmmmmmMmmmmmmMj",
+            "..jLmmmmmMmmmmmMmmMj",
+            ".jLmmmmMmmmmmMmmmmMj",
+            ".jmmmmmmmmMmmmmmMmMj",
+            ".jmmMmmmmmmmmMmmmMj.",
+            ".jmmmmmMmmmmmmmMMMj.",
+            "..jmmmmmmMmmMMMMMj..",
+            "..jMmmMmmmMMMMMMj...",
+            "...jMMmMMMMMMMjj....",
+            "....jMMMMMMjjj......",
+            ".....jjMMjjj........",
+            ".......jjj.........."
+    };
+    private static final String[] ELYTRA_R = mirror(ELYTRA_L);
+
+    private static String[] mirror(String[] in) {
+        String[] out = new String[in.length];
+        for (int i = 0; i < in.length; i++) out[i] = new StringBuilder(in[i]).reverse().toString();
+        return out;
+    }
+
+    private static boolean isRed(int i) { return i != 0 && i % 2 == 1; }
+
+    private static void fillDisc(DrawContext ctx, int cx, int cy, int r, int rgb, int a, int step) {
+        for (int y = -r; y < r; y += step) {
+            double m = y + step / 2.0;
+            int half = (int) Math.sqrt(Math.max(0.0, (double) r * r - m * m));
+            ctx.fill(cx - half, cy + y, cx + half, cy + y + step, argbRgb(a, rgb));
+        }
+    }
+
+    private static float wrapPi(float x) {
+        return (float) (x - 2 * Math.PI * Math.floor((x + Math.PI) / (2 * Math.PI)));
+    }
+
+    private static float wheelAng(float ts) { return 6.5f * (1f - (float) Math.exp(-0.5f * ts)); }
+
+    private static float ballFree(float ts) { return 0.6f - 13f * (1f - (float) Math.exp(-0.8f * ts)); }
+
+    private static void casinoIntro(DrawContext ctx, TextRenderer tr, int sw, int sh,
+                                    long elapsed, float alpha) {
+        final long SPIN = 2200, LAND = 6800, REVEAL = 9000;
+        float t = elapsed / 1000f;
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+
+        if (elapsed < REVEAL) {
+            // green felt
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.93f * clamp01(elapsed / 300f)), 0x0B3D1C));
+            ctx.fill(0, 0, sw, sh / 10, argbRgb((int) (a * 0.35f), 0x000000));
+            ctx.fill(0, sh - sh / 10, sw, sh, argbRgb((int) (a * 0.35f), 0x000000));
+
+            float shake = elapsed >= LAND ? 5f * (float) Math.exp(-(elapsed - LAND) / 180f) : 0f;
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate((float) Math.sin(t * 60) * shake, (float) Math.cos(t * 53) * shake);
+
+            // ---------------- the bet: chips dropped on red, then it shrinks to a banner
+            float p = easeOutCubic(clamp01((elapsed - 1800) / 600f));
+            float k = Math.max(1f, sh / 270f);
+            float py = sh * (0.5f + (0.16f - 0.5f) * p);
+            float sc = (1f - 0.5f * p) * k;
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(cx, py);
+            ctx.getMatrices().scale(sc, sc);
+            ctx.fill(-62, -36, 62, 36, argbRgb(a, 0xFFFFFF));
+            ctx.fill(-60, -34, 60, 34, argbRgb(a, 0xC81E1E));
+            ctx.fill(-60, -34, 60, -30, argbRgb(a, 0xE84040));
+            drawOutlined(ctx, tr, Text.literal("RED").formatted(Formatting.BOLD),
+                    18, 0, 2.6f, 0xFFFFFF, 0x500000, a);
+            for (int c = 0; c < 6; c++) {
+                long d = 700 + c * 90L;
+                if (elapsed < d) continue;
+                float fall = 1f - easeOutBounce(clamp01((elapsed - d) / 350f));
+                int cy0 = (int) (26 - c * 7 - fall * 220f);
+                ctx.fill(-52, cy0, -16, cy0 + 7, argbRgb(a, 0xB88A10));
+                ctx.fill(-52, cy0, -16, cy0 + 5, argbRgb(a, 0xFFC82E));
+                ctx.fill(-46, cy0 + 1, -42, cy0 + 4, argbRgb(a, 0xFFFFFF));
+                ctx.fill(-26, cy0 + 1, -22, cy0 + 4, argbRgb(a, 0xFFFFFF));
+            }
+            if (elapsed >= 1300) {
+                boolean won = elapsed >= LAND;
+                long base = won ? LAND : 1300;
+                float pop = 1f + 1.6f * (1f - easeOutCubic(clamp01((elapsed - base) / 250f)));
+                drawOutlined(ctx, tr, Text.literal(won ? "YOU WIN!" : "ALL IN").formatted(Formatting.BOLD),
+                        0, -62, 4.2f * pop, won ? 0xFFD21F : 0xFFFFFF, 0x000000, a);
+            }
+            ctx.getMatrices().popMatrix();
+            if (elapsed >= 700 && !flipSoundPlayed) {
+                flipSoundPlayed = true;
+                play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
+            }
+
+            // ---------------- the wheel
+            float wheelIn = clamp01((elapsed - SPIN + 300) / 500f);
+            if (wheelIn > 0f) {
+                int wa8 = (int) (a * wheelIn);
+                int cy = (int) (sh * 0.60f);
+                int R = (int) (Math.min(sw, sh) * 0.25f);
+                int st = quality == 0 ? 5 : 3;
+                float ts = Math.max(0f, (elapsed - SPIN) / 1000f);
+                float tL = (LAND - SPIN) / 1000f;
+                float step = (float) (2 * Math.PI / POCKETS);
+
+                fillDisc(ctx, cx, cy, R + 12, 0x4A2E14, wa8, st);
+                fillDisc(ctx, cx, cy, R + 5, 0xD8A82A, wa8, st);
+                fillDisc(ctx, cx, cy, (int) (R * 0.97f), 0x101010, wa8, st);
+
+                float wang = wheelAng(ts);
+                int pw = Math.max(3, (int) (2 * Math.PI * R * 0.77 / POCKETS) - 1);
+                int r0 = (int) (R * 0.62f), r1 = (int) (R * 0.93f);
+                for (int i = 0; i < POCKETS; i++) {
+                    int col = i == 0 ? 0x1F9A3A : isRed(i) ? 0xC81E1E : 0x262626;
+                    ctx.getMatrices().pushMatrix();
+                    ctx.getMatrices().translate(cx, cy);
+                    ctx.getMatrices().rotate(wang + i * step);
+                    ctx.fill(r0, -pw / 2, r1, pw - pw / 2, argbRgb(wa8, col));
+                    ctx.getMatrices().popMatrix();
+                }
+                fillDisc(ctx, cx, cy, (int) (R * 0.60f), 0x0E3A1C, wa8, st);
+                fillDisc(ctx, cx, cy, (int) (R * 0.40f), 0x6B4A22, wa8, st);
+                for (int q = 0; q < 4; q++) {
+                    float ang = wang + q * 1.5708f;
+                    line(ctx, cx + (float) Math.cos(ang) * R * 0.12f, cy + (float) Math.sin(ang) * R * 0.12f,
+                            cx + (float) Math.cos(ang) * R * 0.58f, cy + (float) Math.sin(ang) * R * 0.58f,
+                            3, argbRgb(wa8, 0xD8A82A), 1);
+                }
+                fillDisc(ctx, cx, cy, (int) (R * 0.12f), 0xFFC82E, wa8, 2);
+
+                // ball: circles the rim, slows, drops into a red pocket
+                if (elapsed >= SPIN) {
+                    float freeL = ballFree(tL) - wheelAng(tL);
+                    int bestK = 1;
+                    float bestD = 1e9f;
+                    for (int i = 1; i < POCKETS; i++) {
+                        if (!isRed(i)) continue;
+                        float d = Math.abs(wrapPi(i * step - freeL));
+                        if (d < bestD) { bestD = d; bestK = i; }
+                    }
+                    float delta = wrapPi(bestK * step - freeL);
+                    float s = clamp01((ts - (tL - 0.9f)) / 0.9f);
+                    s = s * s * (3f - 2f * s);
+                    float rel = ts >= tL ? freeL + delta
+                            : (ballFree(ts) - wang) * (1f - s) + (freeL + delta) * s;
+                    float ang = wang + rel;
+                    float rr = R * (0.97f - 0.20f * s) + R * 0.05f * (1f - s) * (float) Math.abs(Math.sin(ts * 16f));
+                    float bx = cx + (float) Math.cos(ang) * rr;
+                    float by = cy + (float) Math.sin(ang) * rr;
+
+                    float relPos = (float) (rel - 2 * Math.PI * Math.floor(rel / (2 * Math.PI)));
+                    int idx = (int) ((relPos / step) + 0.5f) % POCKETS;
+                    long now = System.currentTimeMillis();
+                    if (idx != lastTick && ts < tL + 0.3f && now - lastClickMs > 70) {
+                        play(SoundEvents.BLOCK_COMPARATOR_CLICK, 1.4f, 0.7f);
+                        lastClickMs = now;
+                    }
+                    lastTick = idx;
+
+                    int bs = Math.max(5, R / 11);
+                    if (elapsed >= LAND) {
+                        float glow = 0.5f + 0.5f * (float) Math.sin(t * 12f);
+                        fillDisc(ctx, (int) bx, (int) by, bs * 3, 0xFF2020, (int) (a * 0.35f * glow), 3);
+                    }
+                    ctx.fill((int) bx - bs / 2 + 1, (int) by - bs / 2 + 1, (int) bx + bs / 2 + 1, (int) by + bs / 2 + 1,
+                            argbRgb((int) (a * 0.5f), 0x000000));
+                    ctx.fill((int) bx - bs / 2, (int) by - bs / 2, (int) bx + bs / 2, (int) by + bs / 2,
+                            argbRgb(a, 0xFFFFFF));
+                }
+
+                // it lands on RED
+                if (elapsed >= LAND) {
+                    if (!toll1) {
+                        toll1 = true;
+                        play(SoundEvents.BLOCK_BELL_USE, 1.2f, 1.0f);
+                        play(SoundEvents.BLOCK_BELL_RESONATE, 1.0f, 0.8f);
+                    }
+                    if (elapsed >= LAND + 400 && !toll2) {
+                        toll2 = true;
+                        play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+                    }
+                    float pop = 1f + 1.2f * (1f - easeOutCubic(clamp01((elapsed - LAND) / 250f)));
+                    float txs = Math.min(4f, R / (float) Math.max(1, tr.getWidth("RED!"))) * pop;
+                    drawOutlined(ctx, tr, Text.literal("RED!").formatted(Formatting.BOLD),
+                            cx, cy, txs, 0xFF3030, 0xFFFFFF, a);
+                }
+            }
+            ctx.getMatrices().popMatrix();
+
+            if (elapsed >= LAND) {
+                flash(ctx, sw, sh, elapsed, LAND, 500, alpha, 0xFF2020, 0.55f);
+                int n = quality == 0 ? 0 : quality == 1 ? 30 : 60;
+                if (n > 0) rain(ctx, sw, sh, (elapsed - LAND) / 1000f, alpha, n, 2, false);
+            }
+            // whiteout into the reveal
+            if (elapsed >= REVEAL - 300) {
+                float wp = clamp01((elapsed - (REVEAL - 300)) / 300f);
+                ctx.fill(0, 0, sw, sh, argb((int) (a * 0.95f * wp), 255, 255, 255));
+            }
+        } else {
+            if (!whiteSound) {
+                whiteSound = true;
+                play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+                play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
+            }
+            long e = elapsed - REVEAL;
+            float et = e / 1000f;
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.85f), 0x0A0716));
+
+            // huge flapping elytra wings behind the card
+            int wpx = Math.max(3, sw / 40);
+            float flap = 0.18f + 0.30f * (float) Math.sin(et * 3.4f);
+            float wy = sh * 0.46f;
+            float wIn = easeOutCubic(clamp01(e / 600f));
+            float wa = alpha * 0.55f * wIn;
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(cx - 6, wy);
+            ctx.getMatrices().rotate(flap);
+            drawSprite(ctx, ELYTRA_L, -20 * wpx, -2 * wpx, wpx, wa);
+            ctx.getMatrices().popMatrix();
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(cx + 6, wy);
+            ctx.getMatrices().rotate(-flap);
+            drawSprite(ctx, ELYTRA_R, 0, -2 * wpx, wpx, wa);
+            ctx.getMatrices().popMatrix();
+
+            // elytras raining down
+            if (quality >= 1) {
+                int n = quality == 1 ? 8 : 16;
+                for (int i = 0; i < n; i++) {
+                    float local = et - rDelay[i] * 0.5f;
+                    if (local < 0) continue;
+                    float y = ((local * rSpeed[i] * 0.45f) % 1.2f) - 0.1f;
+                    float x = rx[i] * sw + (float) Math.sin(local * 2f + rPhase[i]) * 14f;
+                    drawItemScaled(ctx, new ItemStack(Items.ELYTRA), x, y * sh, 1.0f + rSize[i] * 0.18f);
+                }
+            }
+
+            titleCard(ctx, tr, sw, sh, e, alpha, 3, true, ELYTRA);
+            flash(ctx, sw, sh, elapsed, REVEAL, 600, alpha, 0xFFFFFF, 1.0f);
+        }
+    }
+
     // ------------------------------------------------------ tier 4: the big one
     private static void ragsToRiches(DrawContext ctx, TextRenderer tr, int sw, int sh, long elapsed, float alpha) {
         final long RAIN_START = 1500;
@@ -1225,6 +1497,10 @@ public final class PayAnimation {
             case 'S' -> 0xFFF0A0;
             case 'T' -> 0x8A1414;
             case 'z' -> 0x7A7A9A;
+            case 'm' -> 0x9C98BA;
+            case 'M' -> 0x6A6588;
+            case 'L' -> 0xD6D2EE;
+            case 'j' -> 0x37335A;
             case 'Y' -> 0xFFD23A;
             case 'a' -> 0xFFEB7A;
             case 'A' -> 0xD9A81E;
