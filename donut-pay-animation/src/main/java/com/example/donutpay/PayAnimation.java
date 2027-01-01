@@ -289,7 +289,8 @@ public final class PayAnimation {
         if (v < 1e8) return 2;
         if (v < 1e9) return 4;   // $100M - $999M: homeless duck
         if (v < 5e9) return 5;   // $1B - $4.99B: netherite
-        return 6;                // $5B and up: all in on red
+        if (v < 1e10) return 6;  // $5B - $9.99B: all in on red
+        return 7;                // $10B and up: black hole, then the payer holds the Earth
     }
 
     // ------------------------------------------------------------------- start
@@ -315,7 +316,8 @@ public final class PayAnimation {
             case 3 -> 6500;
             case 4 -> 9000;
             case 5 -> 11500;
-            default -> 15500;
+            case 6 -> 15500;
+            default -> 17500;
         };
         startMs = System.currentTimeMillis();
         flipSoundPlayed = false;
@@ -395,7 +397,7 @@ public final class PayAnimation {
             case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
             case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
-            case 5, 6 -> { } // their intros start their own sounds
+            case 5, 6, 7 -> { } // their intros start their own sounds
             default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
         }
     }
@@ -440,6 +442,7 @@ public final class PayAnimation {
             case 3 -> titleCard(ctx, tr, sw, sh, elapsed, alpha, 3, true, GOLD);
             case 5 -> netheriteIntro(ctx, tr, sw, sh, elapsed, alpha);
             case 6 -> casinoIntro(ctx, tr, sw, sh, elapsed, alpha);
+            case 7 -> blackHoleIntro(ctx, tr, sw, sh, elapsed, alpha);
             default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
         }
     }
@@ -462,6 +465,10 @@ public final class PayAnimation {
     // $10B and up: all in on red, and the prize is elytras (lavender wings)
     private static final Theme ELYTRA = new Theme(0xCFC8FF, 0xFFFFFF, 0x7A5FD0, 0x1C1438, 0x0A0616,
             0x9A7CFF, 0x6A55B8, 0xE0D8FF, 0xE8E0FF, 0x0A0716);
+
+    // $10B and up: warm white-gold text lit by an accretion disk
+    private static final Theme SPACE = new Theme(0xFFE9A8, 0xFFFFFF, 0xFF9A2E, 0x3A1200, 0x000000,
+            0xFF8A2E, 0xC86A10, 0xFFD890, 0xFFE9C8, 0x000000);
 
     private static Item gemItem(Theme th) {
         if (th == ELYTRA) return Items.ELYTRA;
@@ -1314,6 +1321,304 @@ public final class PayAnimation {
 
             titleCard(ctx, tr, sw, sh, e, alpha, 3, true, ELYTRA);
             flash(ctx, sw, sh, elapsed, REVEAL, 600, alpha, 0xFFFFFF, 1.0f);
+        }
+    }
+
+
+    // ------------------------- tier 7 ($10B+): black hole, then the payer holds the Earth
+    private static float frac(float x) { return x - (float) Math.floor(x); }
+
+    private static void starfield(DrawContext ctx, int sw, int sh, int count, int a, float t,
+                                  float cx, float cy, long pullMs, float horizon) {
+        float maxR = (float) Math.sqrt((double) sw * sw + (double) sh * sh) * 0.5f;
+        for (int i = 0; i < count; i++) {
+            float x = frac(i * 0.7548777f) * sw;
+            float y = frac(i * 0.5698403f) * sh;
+            float tw = 0.55f + 0.45f * (float) Math.sin(t * (1.5f + (i % 5) * 0.6f) + i);
+            int sz = (i % 7 == 0) ? 3 : 2;
+            if (pullMs >= 0) {
+                float dx = x - cx, dy = y - cy;
+                float r0 = (float) Math.sqrt(dx * dx + dy * dy);
+                float th0 = (float) Math.atan2(dy, dx);
+                float ti = clamp01(((pullMs / 1000f) - r0 / maxR * 3f) / 4f);
+                float r = r0 * (float) Math.pow(1f - ti, 1.6f);
+                if (r < horizon * 0.9f) continue;
+                float th = th0 + ti * ti * 5f;
+                x = cx + (float) Math.cos(th) * r;
+                y = cy + (float) Math.sin(th) * r;
+            }
+            int col = (i % 4 == 0) ? 0xFFE0B0 : (i % 4 == 1) ? 0xB0C8FF : 0xFFFFFF;
+            ctx.fill((int) x, (int) y, (int) x + sz, (int) y + sz, argbRgb((int) (a * tw), col));
+        }
+    }
+
+    /** Glowing accretion-disk dots. far = the half behind the hole (plus its lensed halo). */
+    private static void diskParticles(DrawContext ctx, int cx, int cy, float rh, float t, int n, int ps,
+                                      int a, float diskIn, boolean far) {
+        for (int i = 0; i < n; i++) {
+            float u = frac(i * 0.6180340f);
+            float rn = 1.5f + 3.2f * u * u;
+            float radius = rh * rn;
+            float ang = frac(i * 0.7548777f) * 6.2832f + t * 2.2f * (float) Math.pow(1.5f / rn, 1.5f);
+            float sn = (float) Math.sin(ang);
+            if ((sn < 0f) != far) continue;
+            float cs = (float) Math.cos(ang);
+            int col = u < 0.15f ? 0xFFF3D0 : u < 0.4f ? 0xFFC050 : u < 0.7f ? 0xFF7A1A : 0xC0301A;
+            int pa = (int) (a * diskIn * (0.55f + 0.45f * cs));
+            int x = (int) (cx + cs * radius);
+            int y = (int) (cy + sn * radius * 0.26f);
+            ctx.fill(x, y, x + ps, y + ps, argbRgb(pa, col));
+            if (far && rn < 3.6f) {
+                float lr = rh * (1.15f + 0.22f * rn);
+                int lx = (int) (cx + cs * lr);
+                int ly1 = (int) (cy + sn * lr);
+                int ly2 = (int) (cy - sn * lr * 0.85f);
+                ctx.fill(lx, ly1, lx + ps, ly1 + ps, argbRgb(pa, col));
+                ctx.fill(lx, ly2, lx + ps, ly2 + ps, argbRgb(pa, col));
+            }
+        }
+    }
+
+    /** A spinning Earth: ocean, drifting continents, ice caps, a night-side shade and an atmosphere halo. */
+    private static void earth(DrawContext ctx, int cx, int cy, int r, float spin, int a) {
+        fillDisc(ctx, cx, cy, r + 7, 0x6AA8FF, (int) (a * 0.18f), 3);
+        fillDisc(ctx, cx, cy, r + 3, 0x8AC0FF, (int) (a * 0.28f), 3);
+        int step = Math.max(3, r / 12);
+        for (int y = -r; y < r; y += step) {
+            float dy = y + step / 2f;
+            float half = (float) Math.sqrt(Math.max(0f, (float) r * r - dy * dy));
+            if (half < 1f) continue;
+            float lat = dy / r;
+            int xEnd = (int) half;
+            int runStart = -xEnd;
+            int runCol = -1;
+            for (int x = -xEnd; x < xEnd; x += step) {
+                float xc = Math.min(x + step / 2f, half);
+                float nx = Math.max(-1f, Math.min(1f, xc / half));
+                float lon = (float) Math.asin(nx) + spin;
+                float nz = (float) (Math.sin(lon * 2f + 1.3f * Math.cos(lat * 3f)) * Math.cos(lat * 2.2f + 0.7f)
+                        + 0.5f * Math.sin(lon * 3.7f + lat * 4.1f));
+                int col = Math.abs(lat) > 0.86f ? 0xF2F8FF : nz > 0.35f ? 0x3C9A46 : 0x1E5AA8;
+                if ((xc * 0.7f + dy * 0.5f) / r > 0.5f) col = lerpRgb(col, 0x000000, 0.45f);
+                if (col != runCol) {
+                    if (runCol >= 0) {
+                        ctx.fill(cx + runStart, cy + y, cx + x, cy + y + step, argbRgb(a, runCol));
+                    }
+                    runCol = col;
+                    runStart = x;
+                }
+            }
+            if (runCol >= 0) ctx.fill(cx + runStart, cy + y, cx + xEnd, cy + y + step, argbRgb(a, runCol));
+        }
+    }
+
+    /** One flat elliptical ring of the accretion disk. mode 0 = all, 1 = far (upper) half, 2 = near (lower) half. */
+    private static void ringBand(DrawContext ctx, int cx, int cy, float rxO, float rxI, float ratio,
+                                 int rgb, int a, int step, int mode) {
+        float ryO = rxO * ratio;
+        float ryI = rxI * ratio;
+        for (int y = (int) -ryO; y < ryO; y += step) {
+            float m = y + step / 2f;
+            if (mode == 1 && m >= 0f) continue;
+            if (mode == 2 && m < 0f) continue;
+            float xo = rxO * (float) Math.sqrt(Math.max(0f, 1f - (m * m) / (ryO * ryO)));
+            float xi = Math.abs(m) < ryI ? rxI * (float) Math.sqrt(Math.max(0f, 1f - (m * m) / (ryI * ryI))) : 0f;
+            if (xo < 1f) continue;
+            if (xi > 0f) {
+                ctx.fill((int) (cx - xo), cy + y, (int) (cx - xi), cy + y + step, argbRgb(a, rgb));
+                ctx.fill((int) (cx + xi), cy + y, (int) (cx + xo), cy + y + step, argbRgb(a, rgb));
+            } else {
+                ctx.fill((int) (cx - xo), cy + y, (int) (cx + xo), cy + y + step, argbRgb(a, rgb));
+            }
+        }
+    }
+
+    private static final float[] BAND_EDGE = {4.6f, 3.8f, 3.1f, 2.5f, 2.0f, 1.6f, 1.25f};
+    private static final int[] BAND_COL = {0x4A0F06, 0x7A1E08, 0xB23A0C, 0xE8701A, 0xFFB030, 0xFFF0C0};
+
+    private static void diskBands(DrawContext ctx, int cx, int cy, float rh, int a, float diskIn, int mode) {
+        int step = quality == 0 ? 4 : 3;
+        for (int j = 0; j < BAND_COL.length; j++) {
+            ringBand(ctx, cx, cy, rh * BAND_EDGE[j], rh * BAND_EDGE[j + 1], 0.26f,
+                    BAND_COL[j], (int) (a * 0.62f * diskIn), step, mode);
+        }
+    }
+
+    /** The bright halo the hole's gravity bends over the top and under the bottom of the disk. */
+    private static void lensHalo(DrawContext ctx, int cx, int cy, float rh, int ps, int a, float diskIn) {
+        int dstep = quality == 0 ? 8 : 4;
+        for (int d = 195; d <= 345; d += dstep) {
+            double rad = Math.toRadians(d);
+            for (int k = 0; k < 2; k++) {
+                float rr = rh * (1.14f + 0.13f * k);
+                int x = (int) (cx + Math.cos(rad) * rr);
+                int y = (int) (cy + Math.sin(rad) * rr);
+                ctx.fill(x, y, x + ps, y + ps, argbRgb((int) (a * diskIn * (k == 0 ? 0.95f : 0.6f)), k == 0 ? 0xFFE0A0 : 0xFF9A30));
+            }
+        }
+        for (int d = 25; d <= 155; d += dstep) {
+            double rad = Math.toRadians(d);
+            int x = (int) (cx + Math.cos(rad) * rh * 1.1);
+            int y = (int) (cy + Math.sin(rad) * rh * 1.1 * 0.9);
+            ctx.fill(x, y, x + ps, y + ps, argbRgb((int) (a * diskIn * 0.7f), 0xFFC070));
+        }
+    }
+
+    private static void blackHoleIntro(DrawContext ctx, TextRenderer tr, int sw, int sh,
+                                       long elapsed, float alpha) {
+        final long BH = 1500, PULL = 2500, COLLAPSE = 7500, REVEAL = 8700;
+        float t = elapsed / 1000f;
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        int nStars = quality == 0 ? 60 : quality == 1 ? 110 : 170;
+
+        if (elapsed < REVEAL) {
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.96f * clamp01(elapsed / 700f)), 0x000004));
+            int cy = (int) (sh * 0.5f);
+            float minD = Math.min(sw, sh);
+            float grow = easeOutCubic(clamp01((elapsed - BH) / 2500f));
+            float rh = minD * 0.12f * grow * (1f + 0.35f * clamp01((elapsed - 4000) / 3500f));
+            float shrink = 1f;
+            if (elapsed >= COLLAPSE) {
+                float q = clamp01((elapsed - COLLAPSE) / 700f);
+                shrink = 1f - q * q * q;
+            }
+            rh *= shrink;
+
+            float amp = elapsed < BH ? 0f : 0.3f + 2.5f * clamp01((elapsed - BH) / 6000f);
+            if (elapsed >= COLLAPSE + 700) amp = 0f;
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate((float) Math.sin(t * 47) * amp, (float) Math.cos(t * 41) * amp);
+
+            int starA = (int) (a * (1f - clamp01((elapsed - COLLAPSE) / 500f)));
+            starfield(ctx, sw, sh, nStars, starA, t, cx, cy, elapsed >= PULL ? elapsed - PULL : -1, rh);
+
+            if (rh > 1f) {
+                float diskIn = clamp01((elapsed - 2200) / 1500f) * shrink;
+                int n = quality == 0 ? 80 : quality == 1 ? 160 : 280;
+                int ps = Math.max(2, sh / 150);
+                glow(ctx, cx, cy, (int) (rh * 5.2f), (int) (rh * 2.2f), (int) (a * 0.5f * diskIn), 1f,
+                        0xFF7A1A, quality == 0 ? 1 : 3);
+                diskBands(ctx, cx, cy, rh, a, diskIn, 1);
+                diskParticles(ctx, cx, cy, rh, t, n, ps, a, diskIn, true);
+                lensHalo(ctx, cx, cy, rh, ps, a, diskIn);
+                fillDisc(ctx, cx, cy, (int) rh, 0x000000, a, 3);
+                int dstep = quality == 0 ? 15 : 8;
+                for (int d = 0; d < 360; d += dstep) {
+                    double rad = Math.toRadians(d);
+                    int x = (int) (cx + Math.cos(rad) * rh * 1.03);
+                    int y = (int) (cy + Math.sin(rad) * rh * 1.03);
+                    ctx.fill(x, y, x + 2, y + 2, argbRgb((int) (a * 0.85f * clamp01(diskIn + 0.3f)), 0xFFE8B0));
+                }
+                diskBands(ctx, cx, cy, rh, a, diskIn, 2);
+                diskParticles(ctx, cx, cy, rh, t, n, ps, a, diskIn, false);
+            }
+            ctx.getMatrices().popMatrix();
+
+            // deep hum that repeats while the hole grows, one low bell when it collapses
+            if (elapsed >= BH && elapsed < COLLAPSE) {
+                int beat = (int) ((elapsed - BH) / 900);
+                if (beat != lastTick) {
+                    lastTick = beat;
+                    play(SoundEvents.BLOCK_BELL_RESONATE, 0.5f, 0.7f);
+                }
+            }
+            if (elapsed >= COLLAPSE && !toll1) {
+                toll1 = true;
+                play(SoundEvents.BLOCK_BELL_USE, 0.5f, 1.0f);
+            }
+            // a last white pinpoint before everything goes out
+            if (elapsed >= COLLAPSE + 500) {
+                float pp = clamp01((elapsed - (COLLAPSE + 500)) / 700f);
+                int gr = (int) (14 + 40 * pp);
+                glow(ctx, cx, cy, gr, gr, (int) (a * pp), 1f, 0xFFFFFF, 3);
+                fillDisc(ctx, cx, cy, (int) (2 + 5 * pp), 0xFFFFFF, a, 2);
+            }
+        } else {
+            if (!whiteSound) {
+                whiteSound = true;
+                play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+                play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
+                play(SoundEvents.BLOCK_BELL_USE, 0.7f, 1.0f);
+            }
+            long e2 = elapsed - REVEAL;
+            float et = e2 / 1000f;
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.95f * clamp01(e2 / 400f)), 0x02030A));
+            starfield(ctx, sw, sh, nStars, (int) (a * clamp01(e2 / 800f)), t, 0, 0, -1, 0f);
+
+            // the Earth, held up by the payer
+            float rise = (1f - easeOutCubic(clamp01(e2 / 900f))) * sh * 0.7f;
+            int Re = (int) (Math.min(sw, sh) * 0.19f);
+            float bob = (float) Math.sin(et * 1.4f) * 3f;
+            int ecy = (int) (sh * 0.34f + rise + bob);
+            earth(ctx, cx, ecy, Re, et * 0.4f, a);
+
+            int hs = Math.max(8, (int) (Re * 0.5f));
+            int yFeet = (int) (sh - 6 + rise);
+            int legH = (int) (hs * 1.5f);
+            int torsoTop = yFeet - legH - legH;
+            int headTop = torsoTop - hs;
+            int aw = Math.max(4, hs / 2);
+            int armTop = ecy + (int) Math.sqrt(Math.max(0.0, (double) Re * Re - (hs * 0.75) * (hs * 0.75))) + 2;
+            int lx0 = cx - hs / 2 - aw, lx1 = cx - hs / 2;
+            int rx0 = cx + hs / 2, rx1 = cx + hs / 2 + aw;
+            // legs + shoes
+            ctx.fill(cx - hs / 2, yFeet - legH, cx, yFeet, argbRgb(a, 0x2B2B9A));
+            ctx.fill(cx, yFeet - legH, cx + hs / 2, yFeet, argbRgb(a, 0x24248A));
+            ctx.fill(cx - hs / 2, yFeet - Math.max(2, hs / 6), cx, yFeet, argbRgb(a, 0x555555));
+            ctx.fill(cx, yFeet - Math.max(2, hs / 6), cx + hs / 2, yFeet, argbRgb(a, 0x555555));
+            // torso + arms raised to the globe
+            ctx.fill(cx - hs / 2, torsoTop, cx + hs / 2, torsoTop + legH, argbRgb(a, 0x22A6C8));
+            ctx.fill(lx0, armTop, lx1, torsoTop + hs / 2, argbRgb(a, 0x22A6C8));
+            ctx.fill(rx0, armTop, rx1, torsoTop + hs / 2, argbRgb(a, 0x22A6C8));
+            ctx.fill(lx0, armTop, lx1, armTop + aw, argbRgb(a, 0xE0AC82));
+            ctx.fill(rx0, armTop, rx1, armTop + aw, argbRgb(a, 0xE0AC82));
+            drawHead(ctx, payer, cx - hs / 2, headTop, hs);
+
+            // the amount across the Earth
+            Text amountText = Text.literal(amount).formatted(Formatting.BOLD);
+            int tw = Math.max(1, tr.getWidth(amountText));
+            float scale = Math.min(Math.min(14f, sw * 0.85f / tw), sh * 0.26f / 9f);
+            long es = e2 - 600;
+            if (es >= 0) {
+                if (!slamSoundPlayed) {
+                    slamSoundPlayed = true;
+                    play(SoundEvents.BLOCK_ANVIL_LAND, 0.6f, 0.7f);
+                }
+                float sp = clamp01(es / 350f);
+                float f = 1f + (1f - easeOutBack(sp)) * 2.2f;
+                float pop = 1f + 0.03f * (float) Math.sin(t * 4f) * sp;
+                float spinIn = (1f - easeOutCubic(clamp01(es / 900f))) * 6.2832f;
+                float sway = 0.35f * (float) Math.sin(t * 1.5f) * clamp01((es - 900) / 600f);
+                drawGoldText(ctx, tr, amountText, tw, cx, ecy, scale * f * pop, spinIn + sway,
+                        (int) (a * Math.min(1f, sp * 3f)), SPACE);
+
+                float cp = clamp01((es - 300) / 300f);
+                if (cp > 0f) {
+                    int capY = Math.max(4, (int) (sh * 0.03f));
+                    ctx.drawCenteredTextWithShadow(tr, Text.literal("PAYMENT RECEIVED"), cx, capY,
+                            argbRgb((int) (a * cp), SPACE.captionRgb()));
+                    ctx.drawCenteredTextWithShadow(tr, Text.literal("from " + payer), cx, capY + 11,
+                            argb((int) (a * cp), 0xDD, 0xDD, 0xDD));
+                }
+            }
+
+            // big-bang ring + flash as the scene appears
+            if (e2 < 1300) {
+                float rp = easeOutCubic(e2 / 1300f);
+                float rr = rp * sw * 0.75f;
+                int ra = (int) (a * (1f - rp));
+                for (int d = 0; d < 360; d += 6) {
+                    double rad = Math.toRadians(d);
+                    int x = (int) (cx + Math.cos(rad) * rr);
+                    int y = (int) (sh * 0.5f + Math.sin(rad) * rr * 0.75f);
+                    ctx.fill(x, y, x + 3, y + 3, argbRgb(ra, 0xFFE9A8));
+                }
+            }
+            flash(ctx, sw, sh, elapsed, REVEAL, 800, alpha, 0xFFFFFF, 1.0f);
+            if (quality >= 1) {
+                rain(ctx, sw, sh, et, alpha, quality == 1 ? 25 : 50, 2, true);
+            }
         }
     }
 
