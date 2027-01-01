@@ -16,6 +16,7 @@ import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Random;
 
@@ -38,6 +39,9 @@ public final class PayAnimation {
     private static final int SHARDS = 60;
     private static final long SLAM = 450; // ms into the gold card when the amount slams in
 
+    /** Payments waiting for the current animation to finish (name, amount). */
+    private static final ArrayDeque<String[]> QUEUE = new ArrayDeque<>();
+
     private static long startMs = -1;
     private static long totalMs = 4000;
     private static int tier = 1;
@@ -45,6 +49,8 @@ public final class PayAnimation {
     private static String amount = "";
     private static boolean flipSoundPlayed = false;
     private static boolean slamSoundPlayed = false;
+    private static int lastTick = -1;
+    private static boolean toll1 = false, toll2 = false, whiteSound = false;
     /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
     public static int quality = 1;
 
@@ -119,6 +125,21 @@ public final class PayAnimation {
             "..gggg....gggg..",
             "..gggg....gggg.."
     };
+    // bell for the netherite intro (g gold, o dark clapper)
+    private static final String[] BELL = {
+            "....gggg....",
+            "...gggggg...",
+            "..gggggggg..",
+            "..gggggggg..",
+            ".gggggggggg.",
+            ".gggggggggg.",
+            ".gggggggggg.",
+            "gggggggggggg",
+            "gggggggggggg",
+            "............",
+            "....oooo....",
+            "....oooo...."
+    };
     // fallback head if the payer's skin isn't available (8x8)
     private static final String[] HEAD = {
             "hhhhhhhh",
@@ -160,24 +181,41 @@ public final class PayAnimation {
         if (v < 1e6) return 1;
         if (v < 1e8) return 2;
         if (v < 1e9) return 3;
-        return 4;
+        if (v < 5e9) return 4;
+        return 5;
     }
 
     // ------------------------------------------------------------------- start
+    /** Queue-aware entry point: plays now if idle, otherwise waits its turn. */
     public static void start(String name, String amt) {
+        if (tierOf(parseAmount(amt)) == 0) return; // no animation for $999 and under
+        if (startMs >= 0) {
+            if (QUEUE.size() < 20) QUEUE.add(new String[]{name, amt});
+            return;
+        }
+        begin(name, amt);
+    }
+
+    private static void begin(String name, String amt) {
         payer = name;
         amount = amt.startsWith("$") ? amt : "$" + amt;
         tier = tierOf(parseAmount(amt));
+        if (tier == 0) return; // no animation for $999 and under
         totalMs = switch (tier) {
             case 0 -> 3000;
             case 1 -> 4500;
             case 2 -> 5500;
             case 3 -> 6500;
-            default -> 9000;
+            case 4 -> 9000;
+            default -> 11500;
         };
         startMs = System.currentTimeMillis();
         flipSoundPlayed = false;
         slamSoundPlayed = false;
+        lastTick = -1;
+        toll1 = false;
+        toll2 = false;
+        whiteSound = false;
 
         Random r = new Random();
         for (int i = 0; i < MAX_P; i++) {
@@ -249,6 +287,7 @@ public final class PayAnimation {
             case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
             case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
+            case 5 -> { } // the clock ticks start the sound
             default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
         }
     }
@@ -263,6 +302,8 @@ public final class PayAnimation {
         long elapsed = System.currentTimeMillis() - startMs;
         if (elapsed > totalMs) {
             startMs = -1;
+            String[] next = QUEUE.poll(); // play the next person's payment, if any
+            if (next != null) begin(next[0], next[1]);
             return;
         }
 
@@ -289,6 +330,7 @@ public final class PayAnimation {
                 titleCard(ctx, tr, sw, sh, elapsed, alpha, 2, true, EMERALD);
             }
             case 3 -> titleCard(ctx, tr, sw, sh, elapsed, alpha, 3, true, GOLD);
+            case 5 -> netheriteIntro(ctx, tr, sw, sh, elapsed, alpha);
             default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
         }
     }
@@ -304,12 +346,18 @@ public final class PayAnimation {
     private static final Theme DIAMOND = new Theme(0xBFF4FF, 0xFFFFFF, 0x4FB3E8, 0x0B3A66, 0x061A33,
             0x3AA0FF, 0x2C86C8, 0xBFF4FF, 0xCFEFFF, 0x060E1E);
 
+    // $5B and up: dark netherite with an ember-orange glow
+    private static final Theme NETHERITE = new Theme(0x7A6D75, 0xC9B9C1, 0x4A4046, 0x120F11, 0x000000,
+            0xFF6A1F, 0x3E363B, 0xB8A9B0, 0xE6D2C8, 0x0A0505);
+
     private static Item gemItem(Theme th) {
-        return th == DIAMOND ? Items.DIAMOND : th == EMERALD ? Items.EMERALD : Items.GOLD_INGOT;
+        return th == NETHERITE ? Items.NETHERITE_INGOT : th == DIAMOND ? Items.DIAMOND
+                : th == EMERALD ? Items.EMERALD : Items.GOLD_INGOT;
     }
 
     private static Item blockItem(Theme th) {
-        return th == DIAMOND ? Items.DIAMOND_BLOCK : th == EMERALD ? Items.EMERALD_BLOCK : Items.GOLD_BLOCK;
+        return th == NETHERITE ? Items.NETHERITE_BLOCK : th == DIAMOND ? Items.DIAMOND_BLOCK
+                : th == EMERALD ? Items.EMERALD_BLOCK : Items.GOLD_BLOCK;
     }
 
     private static void titleCard(DrawContext ctx, TextRenderer tr, int sw, int sh, long e,
@@ -328,7 +376,7 @@ public final class PayAnimation {
                 (int) (sh * (0.16f + 0.04f * level) * pulse), a, Math.min(1f, e / 500f), th.glowRgb(), quality == 0 ? 1 : quality == 1 ? 2 : 3);
 
         flash(ctx, sw, sh, e, SLAM, 250, alpha, 0xFFFFFF, 0.6f);
-        if (th == DIAMOND) pillars(ctx, sw, sh, e, a);
+        if (th == DIAMOND || th == NETHERITE) pillars(ctx, sw, sh, e, a, th);
         screenFx(ctx, sw, sh, e, a, level, th);
         lightning(ctx, sw, sh, e, a, level, th);
 
@@ -599,7 +647,7 @@ public final class PayAnimation {
         }
     }
 
-    /** Giant 3D text: outline, layers of depth, themed face, light edge. {@code yaw} turns it in 3D. */
+    /** Giant 3D text: outline, 10 layers of depth, themed face, light edge. {@code yaw} turns it in 3D. */
     private static void drawGoldText(DrawContext ctx, TextRenderer tr, Text txt, int tw,
                                      float cx, float cy, float scale, float yaw, int a, Theme th) {
         if (a <= 4) return;
@@ -706,7 +754,7 @@ public final class PayAnimation {
     }
 
     /** Blue crystal pillars rising behind a diamond-tier card. */
-    private static void pillars(DrawContext ctx, int sw, int sh, long e, int a) {
+    private static void pillars(DrawContext ctx, int sw, int sh, long e, int a, Theme th) {
         float[] xs = {0.04f, 0.14f, 0.24f, 0.70f, 0.80f, 0.90f};
         float[] hs = {0.55f, 0.35f, 0.70f, 0.65f, 0.40f, 0.60f};
         for (int i = 0; i < xs.length; i++) {
@@ -715,9 +763,9 @@ public final class PayAnimation {
             int pw = (int) (sw * 0.06f);
             int x = (int) (xs[i] * sw);
             if (ph < 3) continue;
-            ctx.fill(x, sh - ph, x + pw, sh, argb((int) (a * 0.35f), 40, 120, 210));
-            ctx.fill(x, sh - ph, x + Math.max(2, pw / 5), sh, argb((int) (a * 0.5f), 140, 210, 255));
-            ctx.fill(x, sh - ph, x + pw, sh - ph + 3, argb((int) (a * 0.6f), 200, 240, 255));
+            ctx.fill(x, sh - ph, x + pw, sh, argbRgb((int) (a * 0.35f), th.nearRgb()));
+            ctx.fill(x, sh - ph, x + Math.max(2, pw / 5), sh, argbRgb((int) (a * 0.5f), th.faceRgb()));
+            ctx.fill(x, sh - ph, x + pw, sh - ph + 3, argbRgb((int) (a * 0.6f), th.hiRgb()));
         }
     }
 
@@ -758,6 +806,138 @@ public final class PayAnimation {
                 int half = (int) (w * Math.sqrt(Math.max(0f, 1f - f * f)));
                 ctx.fill(cx - half, cy + y, cx + half, cy + y + 6, argbRgb(la, rgb));
             }
+        }
+    }
+
+    // ------------------------------------------- tier 5: clock, bell, flash, netherite
+    private static void netheriteIntro(DrawContext ctx, TextRenderer tr, int sw, int sh,
+                                       long elapsed, float alpha) {
+        final long TOLL1 = 3600, TOLL2 = 4500, WHITE = 5200;
+        float t = elapsed / 1000f;
+        int a = (int) (alpha * 255);
+
+        if (elapsed < WHITE) {
+            // dark backdrop + red pulse that speeds up
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.72f * clamp01(elapsed / 300f)), 0x050304));
+            float pulse = 0.5f + 0.5f * (float) Math.sin(t * (2f + t * 2f) * 3f);
+            ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.07f * pulse), 0xFF3A10));
+
+            int cx = sw / 2;
+            int cy = (int) (sh * 0.52f);
+            int R = (int) (Math.min(sw, sh) * 0.24f);
+            float shake = elapsed < TOLL1 ? 0.4f + t * 0.8f : 0f;
+
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate((float) Math.sin(t * 40) * shake, (float) Math.cos(t * 37) * shake);
+
+            // ---- ticking clock (goes away right after the first toll)
+            if (elapsed < TOLL1 + 300) {
+                float cf = elapsed < TOLL1 ? 1f : 1f - (elapsed - TOLL1) / 300f;
+                int ca = (int) (a * cf);
+                ctx.getMatrices().pushMatrix();
+                ctx.getMatrices().translate(cx, cy);
+                for (int pass = 0; pass < 2; pass++) {
+                    int rr = pass == 0 ? R + 6 : R;
+                    int col = pass == 0 ? 0x4A4046 : 0x1A1618;
+                    for (int y = -rr; y < rr; y += 3) {
+                        int half = (int) Math.sqrt(Math.max(0, (double) rr * rr - (double) y * y));
+                        ctx.fill(-half, y, half, y + 3, argbRgb(ca, col));
+                    }
+                }
+                for (int i = 0; i < 12; i++) {
+                    double th = Math.toRadians(i * 30);
+                    float r0 = R * 0.82f;
+                    float r1 = R * 0.95f;
+                    line(ctx, (float) Math.sin(th) * r0, (float) -Math.cos(th) * r0,
+                            (float) Math.sin(th) * r1, (float) -Math.cos(th) * r1,
+                            i % 3 == 0 ? 4 : 2, argbRgb(ca, 0xC9B9C1), 1);
+                }
+                // hour + minute hands rest at 12, the ember second hand ticks
+                line(ctx, 0, 0, 0, -R * 0.5f, 6, argbRgb(ca, 0x8A7F86), 1);
+                line(ctx, 0, 0, 0, -R * 0.75f, 4, argbRgb(ca, 0xC9B9C1), 1);
+                int tick = (int) Math.min(12, elapsed / 300);
+                float dtTick = Math.min(1f, (elapsed % 300) / 300f);
+                float bounce = tick >= 12 ? 0f
+                        : 0.1f * (float) Math.exp(-dtTick * 8f) * (float) Math.sin(dtTick * 25f);
+                float ang = (float) Math.toRadians(tick * 30) + bounce;
+                line(ctx, 0, 0, (float) Math.sin(ang) * R * 0.9f, (float) -Math.cos(ang) * R * 0.9f,
+                        3, argbRgb(ca, 0xFF6A1F), 1);
+                ctx.fill(-4, -4, 4, 4, argbRgb(ca, 0xFF6A1F));
+                ctx.getMatrices().popMatrix();
+
+                if (tick != lastTick) {
+                    lastTick = tick;
+                    if (tick <= 12) play(SoundEvents.BLOCK_COMPARATOR_CLICK, 1.0f + tick * 0.03f, 0.9f);
+                }
+            }
+
+            // ---- bell tolls twice
+            if (elapsed >= TOLL1 - 300) {
+                if (elapsed >= TOLL1 && !toll1) {
+                    toll1 = true;
+                    play(SoundEvents.BLOCK_BELL_USE, 1.0f, 1.0f);
+                    play(SoundEvents.BLOCK_BELL_RESONATE, 1.0f, 0.8f);
+                }
+                if (elapsed >= TOLL2 && !toll2) {
+                    toll2 = true;
+                    play(SoundEvents.BLOCK_BELL_USE, 0.85f, 1.2f);
+                    play(SoundEvents.BLOCK_BELL_RESONATE, 0.85f, 1.0f);
+                }
+                long tollAt = elapsed >= TOLL2 ? TOLL2 : TOLL1;
+                float bt = Math.max(0f, (elapsed - tollAt) / 1000f);
+                float amp = elapsed >= TOLL2 ? 0.75f : 0.5f;
+                float swing = (float) Math.sin(bt * 18f) * amp * (float) Math.exp(-bt * 2.2f);
+                int px = Math.max(5, sh / 30);
+                float drop = easeOutCubic(clamp01((elapsed - (TOLL1 - 300)) / 300f));
+                float topY = -12 * px + (sh * 0.16f + 12 * px) * drop;
+
+                ctx.getMatrices().pushMatrix();
+                ctx.getMatrices().translate(cx, topY);
+                ctx.getMatrices().rotate(swing);
+                drawSprite(ctx, BELL, -6 * px, 0, px, alpha);
+                ctx.getMatrices().popMatrix();
+
+                // shockwave rings from the bell
+                if (elapsed >= TOLL1) {
+                    float by = topY + 6 * px;
+                    for (int k = 0; k < 3; k++) {
+                        float rp = bt - k * 0.25f;
+                        if (rp <= 0 || rp > 1.2f) continue;
+                        float rr = rp * sw * 0.55f;
+                        int ra = (int) (a * (1f - rp / 1.2f) * 0.6f);
+                        for (int d = 0; d < 360; d += 10) {
+                            double rad = Math.toRadians(d);
+                            int x = (int) (cx + Math.cos(rad) * rr);
+                            int y = (int) (by + Math.sin(rad) * rr * 0.6f);
+                            ctx.fill(x, y, x + 3, y + 3, argbRgb(ra, 0xFFD84A));
+                        }
+                    }
+                }
+                // DONG text
+                for (long tl : new long[]{TOLL1, TOLL2}) {
+                    long d = elapsed - tl;
+                    if (d >= 0 && d < 500) {
+                        int da = (int) (a * (1f - d / 500f));
+                        drawOutlined(ctx, tr, Text.literal("DONG").formatted(Formatting.BOLD),
+                                cx, sh * 0.80f, 3f + (d < 120 ? 1f : 0f), 0xFFD21F, 0x000000, da);
+                    }
+                }
+            }
+            ctx.getMatrices().popMatrix();
+
+            // whiteout building right before the flash
+            if (elapsed >= 4900) {
+                float wp = clamp01((elapsed - 4900) / 300f);
+                ctx.fill(0, 0, sw, sh, argb((int) (a * 0.9f * wp), 255, 255, 255));
+            }
+        } else {
+            if (!whiteSound) {
+                whiteSound = true;
+                play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+            }
+            // the reveal: netherite card with the payer's head and the amount
+            titleCard(ctx, tr, sw, sh, elapsed - WHITE, alpha, 3, true, NETHERITE);
+            flash(ctx, sw, sh, elapsed, WHITE, 600, alpha, 0xFFFFFF, 1.0f);
         }
     }
 
