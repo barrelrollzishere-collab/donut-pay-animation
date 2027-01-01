@@ -54,6 +54,25 @@ public final class PayAnimation {
     private static long lastClickMs = 0;
     /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
     public static int quality = 1;
+    /** Master switch for real payments (set from the Right Shift menu). */
+    public static boolean enabled = true;
+    /** Animation sounds on/off (set from the Right Shift menu). */
+    public static boolean sounds = true;
+
+    /** Per-animation switches, indexed by tier (1 gold, 2 emerald, 4 duck, 5 netherite, 6 roulette, 7 black hole, 8 shazam). */
+    public static final boolean[] tierOn = {true, true, true, true, true, true, true, true, true};
+
+    /** False if this payment's animation has been switched off in the menu. */
+    public static boolean isAllowed(String amt) {
+        int t = tierOf(parseAmount(amt));
+        return t == 0 || t >= tierOn.length || tierOn[t];
+    }
+
+    /** Stops whatever is playing and clears the queue. */
+    public static void skip() {
+        startMs = -1;
+        QUEUE.clear();
+    }
 
     // falling particles (coins / bills / confetti)
     private static final float[] rx = new float[MAX_P];
@@ -405,6 +424,7 @@ public final class PayAnimation {
     }
 
     private static void play(SoundEvent e, float pitch, float vol) {
+        if (!sounds) return;
         MinecraftClient.getInstance().getSoundManager().play(PositionedSoundInstance.master(e, pitch, vol));
     }
 
