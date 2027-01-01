@@ -79,52 +79,144 @@ public final class PayAnimation {
     // ------------------------------------------------------------ pixel sprites
     // legend: b beanie  s skin  d beard  c ragged coat  r patch  p ragged pants  o shoes
     //         h hair  y shades  w shirt  t tie  g gold  C suit  P suit pants
-    private static final String[] RAGGED = {
-            "................",
-            "....bbbbbbbb....",
-            "...bbbbbbbbbb...",
-            "...ssssssssss...",
-            "...sskssssksss..",
-            "...ssssssssss...",
-            "...dddssssddd...",
-            "....dddddddd....",
-            "..cccccccccccc..",
-            ".sccccrccccccs..",
-            ".scccccccccccs..",
-            "..cccccccrcccc..",
-            "..cccccccccccc..",
-            "...pppppppppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "...pppp..pppp...",
-            "..oooo....oooo..",
-            "..oooo....oooo.."
-    };
-    private static final String[] RICH = {
-            "................",
-            "....hhhhhhhh....",
-            "...hhhhhhhhhh...",
-            "...ssssssssss...",
-            "...yyyyyyyyyy...",
-            "...ssssssssss...",
-            "....ssssssss....",
-            "......ssss......",
-            "..CCCwwttwCCCC..",
-            ".sCCgwwttwwgCCs.",
-            ".sCCgggggggCCCs.",
-            "..CCCCCtCCCCCC..",
-            "..CCCCCCCCCCCC..",
-            "...PPPPPPPPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "...PPPP..PPPP...",
-            "..gggg....gggg..",
-            "..gggg....gggg.."
-    };
+    // Big (32x44) detailed sprite for the rags-to-riches scene. The head area
+    // (cols 8-23, rows 0-15) is left empty: YOUR skin face is drawn there.
+    private static final int SPR_W = 32, SPR_H = 44;
+    private static final String[] RAGGED = buildPoor();
+    private static final String[] RICH = buildRich();
+
+    private static char[][] blank() {
+        char[][] g = new char[SPR_H][SPR_W];
+        for (char[] row : g) for (int i = 0; i < SPR_W; i++) row[i] = '.';
+        return g;
+    }
+
+    private static void rect(char[][] g, int c0, int r0, int c1, int r1, char ch) {
+        for (int r = r0; r <= r1; r++)
+            for (int c = c0; c <= c1; c++)
+                if (r >= 0 && r < SPR_H && c >= 0 && c < SPR_W) g[r][c] = ch;
+    }
+
+    private static void dot(char[][] g, int c, int r, char ch) { rect(g, c, r, c, r, ch); }
+
+    private static String[] rowsOf(char[][] g) {
+        String[] out = new String[SPR_H];
+        for (int r = 0; r < SPR_H; r++) out[r] = new String(g[r]);
+        return out;
+    }
+
+    private static void ell(char[][] g, int cx, int cy, int rx, int ry, char ch) {
+        for (int r = cy - ry; r <= cy + ry; r++)
+            for (int c = cx - rx; c <= cx + rx; c++) {
+                float dx = (c - cx) / (float) rx, dy = (r - cy) / (float) ry;
+                if (dx * dx + dy * dy <= 1f && r >= 0 && r < SPR_H && c >= 0 && c < SPR_W) g[r][c] = ch;
+            }
+    }
+
+    /** Shared duck body: head, bill, eyes, wings, belly, legs. {@code feet} is the foot colour. */
+    private static void duckBase(char[][] g, char feet, char feetDark) {
+        // legs + webbed feet
+        rect(g, 10, 36, 12, 39, feet);
+        rect(g, 19, 36, 21, 39, feet);
+        rect(g, 7, 40, 14, 43, feet);
+        rect(g, 17, 40, 24, 43, feet);
+        for (int c = 7; c <= 14; c += 2) g[43][c] = '.';
+        for (int c = 18; c <= 24; c += 2) g[43][c] = '.';
+        rect(g, 7, 42, 14, 42, feetDark);
+        rect(g, 17, 42, 24, 42, feetDark);
+        // body
+        ell(g, 16, 27, 11, 10, 'Y');
+        ell(g, 16, 31, 9, 6, 'A');
+        ell(g, 16, 28, 7, 7, 'a');
+        // wings
+        ell(g, 5, 26, 3, 7, 'A');
+        ell(g, 27, 26, 3, 7, 'A');
+        ell(g, 4, 28, 2, 5, 'Y');
+        ell(g, 28, 28, 2, 5, 'Y');
+        // tail tuft
+        rect(g, 14, 36, 17, 37, 'A');
+        // head
+        ell(g, 16, 9, 8, 8, 'Y');
+        rect(g, 9, 11, 10, 13, 'A');
+        rect(g, 22, 11, 23, 13, 'A');
+        // bill
+        rect(g, 11, 10, 21, 13, 'B');
+        rect(g, 12, 13, 20, 14, 'X');
+        dot(g, 14, 10, 'X'); dot(g, 17, 10, 'X');
+        rect(g, 11, 12, 21, 12, 'X');
+        // eyes
+        rect(g, 11, 6, 12, 7, 'k'); rect(g, 19, 6, 20, 7, 'k');
+        dot(g, 11, 6, 'w'); dot(g, 19, 6, 'w');
+    }
+
+    private static String[] buildPoor() {
+        char[][] g = blank();
+        duckBase(g, 'B', 'X');
+        // sad brows
+        dot(g, 10, 5, 'd'); dot(g, 11, 4, 'd'); dot(g, 12, 4, 'd');
+        dot(g, 21, 5, 'd'); dot(g, 20, 4, 'd'); dot(g, 19, 4, 'd');
+        // ragged patches on the belly
+        rect(g, 11, 24, 14, 27, 'r');
+        dot(g, 11, 24, 'k'); dot(g, 14, 24, 'k'); dot(g, 11, 27, 'k'); dot(g, 14, 27, 'k');
+        rect(g, 19, 29, 22, 31, 'q');
+        dot(g, 19, 29, 'k'); dot(g, 22, 29, 'k'); dot(g, 19, 31, 'k'); dot(g, 22, 31, 'k');
+        // torn feather scruff
+        for (int c = 9; c <= 23; c += 3) dot(g, c, 36, 'A');
+        // red scarf
+        rect(g, 9, 16, 23, 16, 'f');
+        rect(g, 9, 17, 23, 17, 'F');
+        rect(g, 20, 18, 22, 23, 'f');
+        rect(g, 20, 19, 22, 19, 'F');
+        rect(g, 20, 21, 22, 21, 'F');
+        // beanie
+        rect(g, 11, 0, 20, 0, 'b');
+        rect(g, 9, 1, 22, 1, 'b');
+        rect(g, 8, 2, 23, 3, 'b');
+        for (int c = 10; c <= 22; c += 4) rect(g, c, 1, c, 3, 'N');
+        for (int c = 8; c <= 23; c++) {
+            g[4][c] = (c % 2 == 0) ? 'n' : 'b';
+            g[5][c] = (c % 2 == 0) ? 'b' : 'n';
+        }
+        return rowsOf(g);
+    }
+
+    private static String[] buildRich() {
+        char[][] g = blank();
+        duckBase(g, 'g', 'G');
+        // tuxedo jacket over the body
+        ell(g, 16, 28, 9, 8, 'C');
+        ell(g, 16, 27, 4, 6, 'w');
+        rect(g, 7, 20, 8, 30, 'C');
+        rect(g, 24, 20, 25, 30, 'C');
+        rect(g, 6, 20, 6, 30, 'v');
+        rect(g, 26, 20, 26, 30, 'V');
+        // red bow tie
+        rect(g, 12, 16, 15, 18, 't');
+        rect(g, 17, 16, 20, 18, 't');
+        rect(g, 15, 16, 17, 18, 'T');
+        // gold chain + medallion
+        int[][] ch = {{10,17},{10,18},{11,20},{12,22},{13,24},{19,24},{20,22},{21,20},{22,18},{22,17}};
+        for (int[] c : ch) dot(g, c[0], c[1], 'g');
+        rect(g, 14, 25, 18, 25, 'g');
+        rect(g, 15, 26, 17, 28, 'g');
+        dot(g, 16, 28, 'G'); dot(g, 15, 26, 'S');
+        // gold belt
+        rect(g, 7, 31, 25, 31, 'G');
+        rect(g, 14, 31, 18, 32, 'g');
+        // sunglasses
+        rect(g, 9, 5, 22, 8, 'y');
+        rect(g, 9, 5, 22, 5, 'k');
+        dot(g, 11, 6, 'z'); dot(g, 12, 7, 'z'); dot(g, 19, 6, 'z'); dot(g, 20, 7, 'z');
+        // crown
+        rect(g, 9, 3, 22, 4, 'g');
+        rect(g, 9, 4, 22, 4, 'G');
+        rect(g, 9, 1, 10, 2, 'g'); rect(g, 13, 1, 14, 2, 'g'); rect(g, 17, 1, 18, 2, 'g'); rect(g, 21, 1, 22, 2, 'g');
+        rect(g, 15, 0, 16, 2, 'g');
+        dot(g, 11, 3, 'r'); dot(g, 15, 3, 'q'); dot(g, 16, 3, 'q'); dot(g, 20, 3, 'r');
+        dot(g, 9, 3, 'S'); dot(g, 15, 0, 'S');
+        return rowsOf(g);
+    }
+
     // bell for the netherite intro (g gold, o dark clapper)
     private static final String[] BELL = {
             "....gggg....",
@@ -769,6 +861,18 @@ public final class PayAnimation {
         }
     }
 
+    /** YOUR own skin face (from the tab list), else a pixel head. */
+    private static void drawSelfHead(DrawContext ctx, int x, int y, int size) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        ClientPlayNetworkHandler nh = mc.getNetworkHandler();
+        PlayerListEntry entry = (nh != null && mc.player != null) ? nh.getPlayerListEntry(mc.player.getUuid()) : null;
+        if (entry != null) {
+            PlayerSkinDrawer.draw(ctx, entry.getSkinTextures(), x, y, size);
+            return;
+        }
+        drawHead(ctx, "", x, y, size);
+    }
+
     /** The payer's skin face if we can find them in the tab list, else a pixel head. */
     private static void drawHead(DrawContext ctx, String name, int x, int y, int size) {
         ClientPlayNetworkHandler nh = MinecraftClient.getInstance().getNetworkHandler();
@@ -966,38 +1070,44 @@ public final class PayAnimation {
         }
         flash(ctx, sw, sh, elapsed, FLIP, 450, alpha, 0xFFFFFF, 0.9f);
 
-        // the man
-        int px = 5;
-        int spriteH = RAGGED.length * px;
-        int spriteW = 16 * px;
+        // the duck
+        int px = Math.max(2, Math.round(sh * 0.5f / SPR_H));
+        int spriteH = SPR_H * px;
+        int spriteW = SPR_W * px;
         int manX = sw / 2 - spriteW / 2 + 30;
         float bob = rich ? -Math.abs((float) Math.sin(t * 6f)) * 14f : (float) Math.sin(t * 2f) * 1.5f;
-        int manY = (int) (sh - spriteH - 14 + bob);
-        float ma = rich ? alpha * Math.max(0.3f, 1f - Math.max(0f, elapsed - FLIP - 800) / 800f) : alpha;
-        drawSprite(ctx, rich ? RICH : RAGGED, manX, manY, px, ma);
+        // once rich he hops off the bottom of the screen to make room for the big card
+        float exit = rich ? clamp01((elapsed - FLIP - 900) / 700f) : 0f;
+        int manY = (int) (sh - spriteH - 14 + bob + exit * (spriteH + 40));
+        float ma = alpha;
+        if (manY < sh) {
+            drawSprite(ctx, rich ? RICH : RAGGED, manX, manY, px, ma);
+        }
 
-        // cardboard sign on a stick
+        // cardboard sign, held in his left hand
         int sgW = 64, sgH = 38;
-        int sgX = manX - sgW - 14;
-        int sgY = manY + 40;
+        int sgX = manX + 2 * px - sgW - 2;
+        int sgY = manY + 16 * px;
         int a = (int) (ma * 255);
-        ctx.fill(sgX + sgW / 2 - 2, sgY + sgH, sgX + sgW / 2 + 2, manY + spriteH, argb(a, 0x6B, 0x4A, 0x2A));
-        int board = rich ? argb(a, 0xFF, 0xC8, 0x2E) : argb(a, 0xB0, 0x8A, 0x5A);
-        ctx.fill(sgX, sgY, sgX + sgW, sgY + sgH, board);
-        ctx.fill(sgX, sgY, sgX + sgW, sgY + 1, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX, sgY + sgH - 1, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX, sgY, sgX + 1, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        ctx.fill(sgX + sgW - 1, sgY, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
-        String l1, l2;
-        if (rich) { l1 = "THANKS"; l2 = "BOSS!"; }
-        else if (elapsed >= RAIN_START) { l1 = "WAIT..."; l2 = "WHAT?!"; }
-        else { l1 = "SPARE"; l2 = "CHANGE?"; }
-        int ink = argb(a, 0x22, 0x18, 0x10);
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(l1), sgX + sgW / 2, sgY + 8, ink);
-        ctx.drawCenteredTextWithShadow(tr, Text.literal(l2), sgX + sgW / 2, sgY + 21, ink);
+        if (manY < sh) {
+            ctx.fill(sgX + sgW / 2 - 2, sgY + sgH, sgX + sgW / 2 + 2, manY + spriteH, argb(a, 0x6B, 0x4A, 0x2A));
+            int board = rich ? argb(a, 0xFF, 0xC8, 0x2E) : argb(a, 0xB0, 0x8A, 0x5A);
+            ctx.fill(sgX, sgY, sgX + sgW, sgY + sgH, board);
+            ctx.fill(sgX, sgY, sgX + sgW, sgY + 1, argb(a, 0x3A, 0x2A, 0x1A));
+            ctx.fill(sgX, sgY + sgH - 1, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
+            ctx.fill(sgX, sgY, sgX + 1, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
+            ctx.fill(sgX + sgW - 1, sgY, sgX + sgW, sgY + sgH, argb(a, 0x3A, 0x2A, 0x1A));
+            String l1, l2;
+            if (rich) { l1 = "THANKS"; l2 = "BOSS!"; }
+            else if (elapsed >= RAIN_START) { l1 = "WAIT..."; l2 = "WHAT?!"; }
+            else { l1 = "SPARE"; l2 = "CHANGE?"; }
+            int ink = argb(a, 0x22, 0x18, 0x10);
+            ctx.drawCenteredTextWithShadow(tr, Text.literal(l1), sgX + sgW / 2, sgY + 8, ink);
+            ctx.drawCenteredTextWithShadow(tr, Text.literal(l2), sgX + sgW / 2, sgY + 21, ink);
+        }
 
         // speech bubble once he's rich
-        if (elapsed >= FLIP + 400) {
+        if (elapsed >= FLIP + 400 && exit <= 0f) {
             String say = "I'M RICH!!!";
             int bw = tr.getWidth(say) + 12;
             int bxp = manX + spriteW / 2 - bw / 2;
@@ -1053,19 +1163,32 @@ public final class PayAnimation {
 
     private static void drawSprite(DrawContext ctx, String[] rows, int x, int y, int px, float alpha) {
         int a = (int) (alpha * 255);
-        for (int r = 0; r < rows.length; r++) {
+        int h = rows.length;
+        boolean[][] used = new boolean[h][];
+        for (int r = 0; r < h; r++) used[r] = new boolean[rows[r].length()];
+        for (int r = 0; r < h; r++) {
             String row = rows[r];
-            int c = 0;
-            while (c < row.length()) {
+            for (int c = 0; c < row.length(); c++) {
+                if (used[r][c]) continue;
                 char ch = row.charAt(c);
-                int end = c + 1;
-                while (end < row.length() && row.charAt(end) == ch) end++;
                 int col = paletteColor(ch);
-                if (col >= 0) {
-                    ctx.fill(x + c * px, y + r * px, x + end * px, y + (r + 1) * px,
-                            argb(a, (col >> 16) & 255, (col >> 8) & 255, col & 255));
+                if (col < 0) { used[r][c] = true; continue; }
+                int w = 1;
+                while (c + w < row.length() && !used[r][c + w] && row.charAt(c + w) == ch) w++;
+                int hh = 1;
+                outer:
+                while (r + hh < h) {
+                    String nr = rows[r + hh];
+                    if (nr.length() < c + w) break;
+                    for (int k = 0; k < w; k++) {
+                        if (used[r + hh][c + k] || nr.charAt(c + k) != ch) break outer;
+                    }
+                    hh++;
                 }
-                c = end;
+                for (int rr = 0; rr < hh; rr++)
+                    for (int k = 0; k < w; k++) used[r + rr][c + k] = true;
+                ctx.fill(x + c * px, y + r * px, x + (c + w) * px, y + (r + hh) * px,
+                        argb(a, (col >> 16) & 255, (col >> 8) & 255, col & 255));
             }
         }
     }
@@ -1086,6 +1209,27 @@ public final class PayAnimation {
             case 't' -> 0xCC2222;
             case 'g' -> 0xFFC82E;
             case 'C', 'P' -> 0x1A1A2A;
+            case 'n' -> 0x7A6650;
+            case 'N' -> 0x3E3226;
+            case 'e' -> 0x81816A;
+            case 'E' -> 0x4F4F3F;
+            case 'q' -> 0x3F6F8A;
+            case 'u' -> 0x585C72;
+            case 'U' -> 0x30334A;
+            case 'l' -> 0x555555;
+            case 'f' -> 0xB03030;
+            case 'F' -> 0x7A1E1E;
+            case 'v' -> 0x2C2C44;
+            case 'V' -> 0x0E0E1A;
+            case 'G' -> 0xB88A10;
+            case 'S' -> 0xFFF0A0;
+            case 'T' -> 0x8A1414;
+            case 'z' -> 0x7A7A9A;
+            case 'Y' -> 0xFFD23A;
+            case 'a' -> 0xFFEB7A;
+            case 'A' -> 0xD9A81E;
+            case 'B' -> 0xFF8A1F;
+            case 'X' -> 0xC9600F;
             default -> -1; // '.' = transparent
         };
     }
