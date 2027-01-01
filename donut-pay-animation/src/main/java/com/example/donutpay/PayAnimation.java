@@ -1,61 +1,124 @@
 package com.example.donutpay;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.font.TextRenderer;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.PlayerSkinDrawer;
-import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.client.network.PlayerListEntry;
-import net.minecraft.client.render.RenderTickCounter;
-import net.minecraft.client.sound.PositionedSoundInstance;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.sound.SoundEvent;
-import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
 
-import java.util.ArrayList;
-import java.util.Random;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Amount-based "you got paid" animations.
+ * Client-side only. Reads incoming chat/action-bar text, and when it sees
+ * "<name> paid you $<amount>" it plays a HUD animation. It never sends
+ * anything to the server and doesn't touch payments.
  *
- *  tier 0  under $1K          pocket change   - small card + a few coins
- *  tier 1  $1K  - $999K       gold title card (small) + coin rain
- *  tier 2  $1M  - $99M        gold title card (medium) + bill rain, light screen shake
- *  tier 3  $100M - $999M      gold title card (HUGE), shards, ripples, big shake
- *  tier 4  $1B and up         rags-to-riches scene, then the HUGE gold title card
- *
- * "Gold title card" = payer's head + name, giant 3D gold amount that slams in,
- * glowing light behind it, flying gold shards, ripples along the bottom.
+ * Debug: /payanimdebug toggles echoing of every message that mentions "paid"
+ * or "$" so you can see exactly what the server sends and whether it matched.
  */
-public final class PayAnimation {
+public class DonutPayAnimationClient implements ClientModInitializer {
 
-    // ------------------------------------------------------------------ state
-    private static final int MAX_P = 160;
-    private static final int SHARDS = 60;
-    private static final long SLAM = 450; // ms into the gold card when the amount slams in
+    // Matches e.g. "Steve paid you $2.5M" / "Steve paid you $ 1,500" / "Steve paid you $1.2B"
+    private static final Pattern PAID_YOU = Pattern.compile(
+            "(?<name>[A-Za-z0-9_.*]{3,17})\\s+paid\\s+you\\s+\\$\\s*(?<amount>[0-9][0-9,.]*\\s?[KkMmBbTt]?)",
+            Pattern.CASE_INSENSITIVE);
 
-    private static long startMs = -1;
-    private static long totalMs = 4000;
-    private static int tier = 1;
-    private static String payer = "";
-    private static String amount = "";
-    private static boolean flipSoundPlayed = false;
-    private static boolean slamSoundPlayed = false;
-    /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
-    public static int quality = 1;
+    private static final String TAG = "[PayAnim] ";
 
-    // falling particles (coins / bills / confetti)
-    private static final float[] rx = new float[MAX_P];
-    private static final float[] rDelay = new float[MAX_P];
-    private static final float[] rSpeed = new float[MAX_P];
-    private static final float[] rPhase = new float[MAX_P];
-    private static final int[] rSize = new int[MAX_P];
-    private static final int[] rCol = new int[MAX_P];
+    private static long lastTriggerMs = 0;
+    private static boolean debug = false;
 
-    // gold shards flying out of the amount
-    private static final float[] sAng = new float[SHARDS];
-    private static
+    @Override
+    public void onInitializeClient() {
+        // System messages and action-bar messages (this is how most server plugins send things).
+        ClientReceiveMessageEvents.GAME.register((message, overlay) ->
+                handle(message.getString(), overlay ? "actionbar" : "system", false));
+
+        // Some servers deliver notices as player-style chat. Require the line to START with the
+        // pattern so a player typing it in public chat can't fake it.
+        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) ->
+                handle(message.getString(), "chat", true));
+
+        HudRenderCallback.EVENT.register(PayAnimation::render);
+
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            // /payanimtest [amount]  e.g. /payanimtest 500  /payanimtest 5M  /payanimtest 1B
+            dispatcher.register(ClientCommandManager.literal("payanimtest")
+                    .executes(ctx -> {
+                        PayAnimation.start("TestPlayer", "$2.5M");
+                        return 1;
+                    })
+                    .then(ClientCommandManager.argument("amount", StringArgumentType.word())
+                            .executes(ctx -> {
+                                PayAnimation.start("TestPlayer",
+                                        "$" + StringArgumentType.getString(ctx, "amount"));
+                                return 1;
+                            })));
+
+            // /payanimdebug  -> toggle message echo
+            dispatcher.register(ClientCommandManager.literal("payanimdebug")
+                    .executes(ctx -> {
+                        debug = !debug;
+                        ctx.getSource().sendFeedback(Text.literal(TAG + "debug " + (debug ? "ON" : "OFF")
+                                + ". Messages mentioning 'paid' or '$' will be echoed with their match result."));
+                        return 1;
+                    }));
+        });
+    }
+
+    private static void handle(String raw, String source, boolean strictStart) {
+        if (raw.startsWith(TAG)) return; // our own debug lines
+
+        String text = raw.trim();
+        Matcher m = PAID_YOU.matcher(text);
+        boolean found = strictStart ? m.lookingAt() : m.find();
+
+        if (debug) {
+            String lower = text.toLowerCase();
+            if (lower.contains("paid") || text.contains("$")) {
+                echo(TAG + source + " | " + (found ? "MATCH" : "no match") + " | " + text
+                        + " | $-codepoints:" + dollarCodepoints(text));
+            }
+        }
+        if (!found) return;
+
+        // Ignore public chat ("Name: Bob paid you $1M" or "<Name> ...") so nobody can fake it.
+        String before = text.substring(0, m.start());
+        if (before.contains(":") || before.contains("<")) {
+            if (debug) echo(TAG + "ignored: looks like public chat (text before the match contains ':' or '<')");
+            return;
+        }
+
+        // Don't double-fire when the server sends both chat + action bar.
+        long now = System.currentTimeMillis();
+        if (now - lastTriggerMs < 1500) return;
+        lastTriggerMs = now;
+
+        String name = m.group("name");
+        String amt = "$" + m.group("amount").trim();
+        MinecraftClient.getInstance().execute(() -> PayAnimation.start(name, amt));
+    }
+
+    private static void echo(String msg) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        mc.execute(() -> {
+            if (mc.player != null) mc.player.sendMessage(Text.literal(msg), false);
+        });
+    }
+
+    /** Shows the unicode value of each '$'-like character, in case the server uses a look-alike. */
+    private static String dollarCodepoints(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '$' || c == '\uFF04' || c == '\uFE69' || c == '\uD83D') {
+                sb.append("U+").append(Integer.toHexString(c).toUpperCase()).append(' ');
+            }
+        }
+        return sb.length() == 0 ? "none" : sb.toString().trim();
+    }
+}
