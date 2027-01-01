@@ -33,6 +33,7 @@ public class DonutPayAnimationClient implements ClientModInitializer {
     private static final String TAG = "[PayAnim] ";
 
     private static long lastTriggerMs = 0;
+    private static String lastKey = "";
     private static boolean debug = false;
 
     @Override
@@ -152,13 +153,16 @@ public class DonutPayAnimationClient implements ClientModInitializer {
             return;
         }
 
-        // Don't double-fire when the server sends both chat + action bar.
-        long now = System.currentTimeMillis();
-        if (now - lastTriggerMs < 1500) return;
-        lastTriggerMs = now;
-
         String name = m.group("name");
         String amt = "$" + m.group("amount").trim();
+
+        // Don't double-fire when the server sends the same notice as both chat + action bar.
+        // (Different payments close together are fine: they queue up and play one after another.)
+        String key = name + "|" + amt;
+        long now = System.currentTimeMillis();
+        if (key.equals(lastKey) && now - lastTriggerMs < 1500) return;
+        lastKey = key;
+        lastTriggerMs = now;
         MinecraftClient.getInstance().execute(() -> PayAnimation.start(name, amt));
     }
 
