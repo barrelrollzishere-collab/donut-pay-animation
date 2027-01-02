@@ -4,7 +4,6 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
@@ -41,19 +40,21 @@ public class DonutPayAnimationClient implements ClientModInitializer {
     private static long lastTriggerMs = 0;
     private static String lastKey = "";
     private static boolean debug = false;
-    private static boolean rightShiftWas = false;
+    private static boolean menuKeyWas = false;
 
     @Override
     public void onInitializeClient() {
         loadConfig();
 
-        // Right Shift opens the settings / preview menu (only when no other screen is open).
-        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
-            boolean down = rightShiftDown();
-            if (down && !rightShiftWas && mc.currentScreen == null && mc.player != null) {
+        // F10 opens the settings / preview menu (only when no other screen is open).
+        // Checked every frame (not every tick) so a quick tap is never missed.
+        HudRenderCallback.EVENT.register((ctx, tick) -> {
+            boolean down = menuKeyDown();
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (down && !menuKeyWas && mc.currentScreen == null && mc.player != null) {
                 mc.setScreen(new MenuScreen());
             }
-            rightShiftWas = down;
+            menuKeyWas = down;
         });
 
         // System messages and action-bar messages (this is how most server plugins send things).
@@ -179,10 +180,10 @@ public class DonutPayAnimationClient implements ClientModInitializer {
         }
     }
 
-    /** True while the right Shift key is held (read straight from GLFW, no key binding needed). */
-    static boolean rightShiftDown() {
+    /** True while F10 is held (read straight from GLFW, no key binding needed). */
+    static boolean menuKeyDown() {
         long w = GLFW.glfwGetCurrentContext();
-        return w != 0L && GLFW.glfwGetKey(w, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+        return w != 0L && GLFW.glfwGetKey(w, GLFW.GLFW_KEY_F10) == GLFW.GLFW_PRESS;
     }
 
     private static void handle(String raw, String source, boolean strictStart) {
@@ -200,7 +201,7 @@ public class DonutPayAnimationClient implements ClientModInitializer {
             }
         }
         if (!found) return;
-        if (!PayAnimation.enabled) return; // mod turned off in the Right Shift menu
+        if (!PayAnimation.enabled) return; // mod turned off in the F10 menu
         if (!PayAnimation.isAllowed("$" + m.group("amount").trim())) return; // this animation turned off
 
         // Ignore public chat ("Name: Bob paid you $1M" or "<Name> ...") so nobody can fake it.
@@ -242,7 +243,7 @@ public class DonutPayAnimationClient implements ClientModInitializer {
         return sb.length() == 0 ? "none" : sb.toString().trim();
     }
 
-    /** The Right Shift menu: turn things on/off, pick quality, and preview every animation. */
+    /** The F10 menu: turn things on/off, pick quality, and preview every animation. */
     public static class MenuScreen extends Screen {
         private static final String[] QUALITY = {"Low", "Medium", "High"};
         // name, preview amount, tier number
@@ -329,8 +330,8 @@ public class DonutPayAnimationClient implements ClientModInitializer {
         @Override
         public void tick() {
             super.tick();
-            // pressing Right Shift again closes the menu
-            boolean down = rightShiftDown();
+            // pressing F10 again closes the menu
+            boolean down = menuKeyDown();
             if (!down) shiftReleased = true;
             else if (shiftReleased) MinecraftClient.getInstance().setScreen(null);
         }
@@ -348,7 +349,7 @@ public class DonutPayAnimationClient implements ClientModInitializer {
             ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("Click an animation to switch it on/off, Play to preview"),
                     width / 2, 73, 0xFFDDDDDD);
             ctx.drawCenteredTextWithShadow(textRenderer,
-                    Text.literal("Right Shift or Esc closes this menu"), width / 2, height - 12, 0xFF999999);
+                    Text.literal("F10 or Esc closes this menu"), width / 2, height - 12, 0xFF999999);
         }
     }
 }
