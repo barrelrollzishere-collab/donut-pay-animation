@@ -52,6 +52,7 @@ public final class PayAnimation {
     private static int lastTick = -1;
     private static boolean toll1 = false, toll2 = false, whiteSound = false;
     private static long lastClickMs = 0;
+    private static int tyFlags = 0;
     /** 0 = low, 1 = medium (default), 2 = high. Set with /payanimquality. */
     public static int quality = 1;
     /** Master switch for real payments (set from the Right Shift menu). */
@@ -60,7 +61,7 @@ public final class PayAnimation {
     public static boolean sounds = true;
 
     /** Per-animation switches, indexed by tier (1 gold, 2 emerald, 4 duck, 5 netherite, 6 roulette, 7 black hole, 8 shazam). */
-    public static final boolean[] tierOn = {true, true, true, true, true, true, true, true, true};
+    public static final boolean[] tierOn = {true, true, true, true, true, true, true, true, true, true};
 
     /** False if this payment's animation has been switched off in the menu. */
     public static boolean isAllowed(String amt) {
@@ -310,7 +311,8 @@ public final class PayAnimation {
         if (v < 5e9) return 5;   // $1B - $4.99B: netherite
         if (v < 1e10) return 6;  // $5B - $9.99B: all in on red
         if (v < 1.8e10) return 7; // $10B - $17.99B: black hole, then the payer holds the Earth
-        return 8;                 // $18B and up: SHAZAM / SHABAM!
+        if (v < 2.5e10) return 8; // $18B - $24.99B: SHAZAM / SHABAM!
+        return 9;                 // $25B and up: thank-you letter, signing, the duck, the End loot
     }
 
     // ------------------------------------------------------------------- start
@@ -338,8 +340,10 @@ public final class PayAnimation {
             case 5 -> 11500;
             case 6 -> 15500;
             case 7 -> 17500;
+            case 9 -> 0; // set below: depends on the length of the letter
             default -> 15500;
         };
+        if (tier == 9) totalMs = thanksEnd() + TY_SIGN + TY_HAND + TY_FIN;
         startMs = System.currentTimeMillis();
         flipSoundPlayed = false;
         slamSoundPlayed = false;
@@ -347,6 +351,7 @@ public final class PayAnimation {
         toll1 = false;
         toll2 = false;
         whiteSound = false;
+        tyFlags = 0;
 
         Random r = new Random();
         for (int i = 0; i < MAX_P; i++) {
@@ -418,7 +423,7 @@ public final class PayAnimation {
             case 1 -> play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.0f);
             case 2 -> play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
             case 3 -> play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
-            case 5, 6, 7, 8 -> { } // their intros start their own sounds
+            case 5, 6, 7, 8, 9 -> { } // their intros start their own sounds
             default -> play(SoundEvents.ENTITY_VILLAGER_NO, 0.8f, 1.0f); // sad guy at the start
         }
     }
@@ -466,6 +471,7 @@ public final class PayAnimation {
             case 6 -> casinoIntro(ctx, tr, sw, sh, elapsed, alpha);
             case 7 -> blackHoleIntro(ctx, tr, sw, sh, elapsed, alpha);
             case 8 -> shazamIntro(ctx, tr, sw, sh, elapsed, alpha);
+            case 9 -> thankYouIntro(ctx, tr, sw, sh, elapsed, alpha);
             default -> ragsToRiches(ctx, tr, sw, sh, elapsed, alpha);
         }
     }
@@ -1861,6 +1867,501 @@ public final class PayAnimation {
             if (quality >= 1 && e > 1500) {
                 rain(ctx, sw, sh, (e - 1500) / 1000f, alpha, quality == 1 ? 30 : 60, 2, true);
             }
+        }
+    }
+
+
+    // ---------- tier 9 ($25B+): long thank-you letter, flash, signing, the poor duck, the End loot
+    private static final long TY_TYPE_MS = 38, TY_LINE_PAUSE = 280, TY_PAGE_PAUSE = 1600, TY_START = 600, TY_HOLD = 2600;
+    private static final long TY_SIGN = 7000, TY_HAND = 8000, TY_FIN = 13500;
+    private static final int THANKS_PAGE = 7;
+    private static final int F_TYPE = 1, F_SIGN = 2, F_STAMP = 4, F_HAND = 8, F_CATCH = 16, F_THANK = 32,
+            F_FIN = 64, F_FIN2 = 128;
+    private static final String[] HEART = {
+            ".ff.ff.",
+            "fwfffff",
+            "fffffff",
+            ".fffff.",
+            "..fff..",
+            "...f..."
+    };
+
+    private static String[] thanksLines() {
+        return new String[]{
+                "Dear " + payer + ",",
+                "",
+                "I honestly don't know where to start.",
+                "You just sent me " + amount + ".",
+                "That is an unbelievable amount of money.",
+                "Nobody has ever been this generous to me.",
+                "You could have spent it on anything,",
+                "and you chose to make my day instead.",
+                "I promise every cent goes to good use,",
+                "mostly elytras and dragon eggs.",
+                "Thank you for the support, for the laughs,",
+                "and for believing in a broke little duck.",
+                "You are the best, " + payer + ".",
+                "THANK YOU SO MUCH!"
+        };
+    }
+
+    /** Start time of each line; the last entry is when the typing finishes. */
+    private static long[] thanksTimes(String[] lines) {
+        long[] st = new long[lines.length + 1];
+        long t = TY_START;
+        for (int i = 0; i < lines.length; i++) {
+            if (i == THANKS_PAGE) t += TY_PAGE_PAUSE;
+            st[i] = t;
+            t += lines[i].length() * TY_TYPE_MS + TY_LINE_PAUSE;
+        }
+        st[lines.length] = t;
+        return st;
+    }
+
+    /** When the letter scene ends (typing finished + a moment to read it). */
+    private static long thanksEnd() {
+        long[] st = thanksTimes(thanksLines());
+        return st[st.length - 1] + TY_HOLD;
+    }
+
+    private static void hearts(DrawContext ctx, int sw, int sh, float t, float alpha, int n, int px) {
+        for (int i = 0; i < Math.min(n, MAX_P); i++) {
+            float p = frac(t * (0.05f + 0.06f * rSpeed[i]) + rDelay[i]);
+            float x = rx[i] * sw + (float) Math.sin(t * 1.3f + rPhase[i]) * 10f;
+            float y = sh * (1.05f - p * 1.15f);
+            float fa = (float) Math.sin(p * Math.PI);
+            drawSprite(ctx, HEART, (int) x, (int) y, px, alpha * fa * 0.85f);
+        }
+    }
+
+    private static void speechBubble(DrawContext ctx, TextRenderer tr, String say, int cx, int y, float scale, int a) {
+        int bw = (int) (tr.getWidth(say) * scale) + 12;
+        int bh = (int) (9 * scale) + 10;
+        int bx = cx - bw / 2;
+        ctx.fill(bx, y, bx + bw, y + bh, argb(a, 255, 255, 255));
+        ctx.fill(cx - 2, y + bh, cx + 2, y + bh + 4, argb(a, 255, 255, 255));
+        drawOutlined(ctx, tr, Text.literal(say), cx, y + bh / 2f, scale, 0x222222, 0xFFFFFF, a);
+    }
+
+    private static void arm(DrawContext ctx, float sx, float sy, int aw, int len, float ang, int a) {
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(sx, sy);
+        ctx.getMatrices().rotate(ang);
+        ctx.fill(-aw / 2, -aw / 2, aw / 2, len, argbRgb(a, 0x22A6C8));
+        ctx.fill(-aw / 2, len - aw, aw / 2, len, argbRgb(a, 0xE0AC82));
+        ctx.getMatrices().popMatrix();
+    }
+
+    /** The payer as a blocky figure with their own face. Arm angles: 0 = hanging down, -PI/2 = pointing right. */
+    private static void person(DrawContext ctx, int cx, int yFeet, int hs, int a, float rightArm, float leftArm) {
+        int legH = (int) (hs * 1.5f);
+        int aw = Math.max(4, hs / 2);
+        int torsoTop = yFeet - legH - legH;
+        int headTop = torsoTop - hs;
+        ctx.fill(cx - hs / 2, yFeet - legH, cx, yFeet, argbRgb(a, 0x2B2B9A));
+        ctx.fill(cx, yFeet - legH, cx + hs / 2, yFeet, argbRgb(a, 0x24248A));
+        ctx.fill(cx - hs / 2, yFeet - Math.max(2, hs / 6), cx, yFeet, argbRgb(a, 0x555555));
+        ctx.fill(cx, yFeet - Math.max(2, hs / 6), cx + hs / 2, yFeet, argbRgb(a, 0x555555));
+        ctx.fill(cx - hs / 2, torsoTop, cx + hs / 2, torsoTop + legH, argbRgb(a, 0x22A6C8));
+        arm(ctx, cx - hs / 2 - aw / 2f, torsoTop + aw / 2f, aw, (int) (hs * 1.5f), leftArm, a);
+        arm(ctx, cx + hs / 2 + aw / 2f, torsoTop + aw / 2f, aw, (int) (hs * 1.5f), rightArm, a);
+        drawHead(ctx, payer, cx - hs / 2, headTop, hs);
+    }
+
+    private static void paperSheet(DrawContext ctx, int cx, int cy, int w, int h, int a, boolean signed) {
+        ctx.fill(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, argbRgb(a, 0xBBB4A0));
+        ctx.fill(cx - w / 2 + 1, cy - h / 2 + 1, cx + w / 2 - 1, cy + h / 2 - 1, argbRgb(a, 0xF4EFE0));
+        for (int k = 0; k < 4; k++) {
+            int ly = cy - h / 2 + 4 + k * Math.max(3, h / 7);
+            ctx.fill(cx - w / 2 + 3, ly, cx + w / 2 - 3, ly + 1, argbRgb(a, 0xA8A298));
+        }
+        if (signed) {
+            line(ctx, cx - w * 0.3f, cy + h * 0.32f, cx + w * 0.3f, cy + h * 0.28f, 2, argbRgb(a, 0x10206A), 1);
+        }
+    }
+
+    private static void thankYouIntro(DrawContext ctx, TextRenderer tr, int sw, int sh, long elapsed, float alpha) {
+        long s0 = thanksEnd();
+        long h0 = s0 + TY_SIGN;
+        long f0 = h0 + TY_HAND;
+        if (elapsed < s0) {
+            thanksScene(ctx, tr, sw, sh, elapsed, alpha, s0);
+        } else if (elapsed < h0) {
+            signScene(ctx, tr, sw, sh, elapsed - s0, alpha);
+            flash(ctx, sw, sh, elapsed, s0, 900, alpha, 0xFFFFFF, 1.0f);
+        } else if (elapsed < f0) {
+            handScene(ctx, tr, sw, sh, elapsed - h0, alpha);
+            flash(ctx, sw, sh, elapsed, h0, 400, alpha, 0xFFFFFF, 0.6f);
+        } else {
+            finaleScene(ctx, tr, sw, sh, elapsed - f0, alpha);
+            flash(ctx, sw, sh, elapsed, f0, 900, alpha, 0xE8D8FF, 1.0f);
+        }
+    }
+
+    // ---- scene 1: the letter
+    private static void thanksScene(DrawContext ctx, TextRenderer tr, int sw, int sh, long elapsed,
+                                    float alpha, long aEnd) {
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        float t = elapsed / 1000f;
+        ctx.fill(0, 0, sw, sh, argbRgb((int) (a * 0.96f * clamp01(elapsed / 400f)), 0x0C0A1E));
+        glow(ctx, cx, sh / 2, (int) (sw * 0.55f), (int) (sh * 0.5f), (int) (a * 0.22f), 1f, 0xFFB030, quality == 0 ? 1 : 3);
+        if (quality >= 1) hearts(ctx, sw, sh, t, alpha, quality == 1 ? 10 : 20, Math.max(2, sh / 110));
+
+        String[] lines = thanksLines();
+        long[] st = thanksTimes(lines);
+        int cur = 0;
+        for (int i = 0; i < lines.length; i++) if (elapsed >= st[i]) cur = i;
+        int page = cur >= THANKS_PAGE ? 1 : 0;
+        int from = page == 0 ? 0 : THANKS_PAGE;
+        int to = page == 0 ? THANKS_PAGE : lines.length;
+
+        int maxW = 1;
+        for (int i = from; i < to; i++) maxW = Math.max(maxW, tr.getWidth(Text.literal(lines[i])));
+        float scale = Math.min(Math.min(2.6f * Math.max(1f, sh / 270f), sw * 0.9f / maxW), sh * 0.8f / ((to - from) * 13f));
+        float lineH = 13f * scale;
+        float top = sh / 2f - (to - from) * lineH / 2f + lineH / 2f;
+
+        float pageA = 1f;
+        if (page == 1) pageA = clamp01((elapsed - st[THANKS_PAGE]) / 300f);
+        else if (elapsed > st[THANKS_PAGE] - 400) pageA = 1f - clamp01((elapsed - (st[THANKS_PAGE] - 400)) / 400f);
+        int ta = (int) (a * pageA);
+
+        for (int i = from; i < to; i++) {
+            if (elapsed < st[i]) continue;
+            String full = lines[i];
+            int typed = (int) Math.min(full.length(), (elapsed - st[i]) / TY_TYPE_MS);
+            if (typed <= 0) continue;
+            boolean typing = typed < full.length();
+            String cursor = (typing && (elapsed / 250) % 2 == 0) ? "_" : "";
+            String shown = full.substring(0, typed) + cursor;
+            int fullW = tr.getWidth(Text.literal(full));
+            int w = tr.getWidth(Text.literal(shown));
+            float left = cx - fullW * scale / 2f;
+            int fill = (i == 0 || i == lines.length - 1) ? 0xFFD21F : 0xFFF1D0;
+            drawOutlined(ctx, tr, Text.literal(shown), left + w * scale / 2f, top + (i - from) * lineH,
+                    scale, fill, 0x1A0A00, ta);
+            if (typing && i == cur && typed != lastTick) {
+                lastTick = typed;
+                if (typed % 2 == 0) play(SoundEvents.BLOCK_COMPARATOR_CLICK, 1.7f, 0.25f);
+            }
+        }
+
+        // the whole screen whites out when the letter ends
+        if (elapsed >= aEnd - 800) {
+            float wp = clamp01((elapsed - (aEnd - 800)) / 800f);
+            ctx.fill(0, 0, sw, sh, argb((int) (a * wp), 255, 255, 255));
+            if ((tyFlags & F_TYPE) == 0) {
+                tyFlags |= F_TYPE;
+                play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 0.7f, 1.0f);
+            }
+        }
+    }
+
+    // ---- scene 2: the payer signs the paper; the price sits at the bottom
+    private static void signScene(DrawContext ctx, TextRenderer tr, int sw, int sh, long e, float alpha) {
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        float et = e / 1000f;
+        if ((tyFlags & F_SIGN) == 0) {
+            tyFlags |= F_SIGN;
+            play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 0.8f, 1.2f);
+        }
+        ctx.fill(0, 0, sw, sh, argbRgb(a, 0x232842));
+        ctx.fill(0, 0, sw, (int) (sh * 0.06f), argbRgb(a, 0x1A1E34));
+        int deskY = (int) (sh * 0.58f);
+        int hs = (int) (sh * 0.17f);
+        int aw = Math.max(4, hs / 2);
+        int torsoH = (int) (hs * 1.5f);
+        int off = (int) ((1f - easeOutCubic(clamp01(e / 900f))) * sh * 0.5f);
+        int pcx = cx - (int) (sw * 0.17f);
+        int torsoTop = deskY - torsoH + off;
+        int headTop = torsoTop - hs + (int) (Math.sin(et * 3f) * 1.5f);
+
+        // person behind the desk
+        ctx.fill(pcx - hs / 2, torsoTop, pcx + hs / 2, deskY + off, argbRgb(a, 0x22A6C8));
+        ctx.fill(pcx - hs / 2 - aw, torsoTop, pcx - hs / 2, deskY + off, argbRgb(a, 0x1C8CAA));
+        ctx.fill(pcx + hs / 2, torsoTop, pcx + hs / 2 + aw, torsoTop + aw, argbRgb(a, 0x22A6C8));
+        drawHead(ctx, payer, pcx - hs / 2, headTop, hs);
+
+        // desk
+        ctx.fill(0, deskY, sw, sh, argbRgb(a, 0x6B4A2A));
+        ctx.fill(0, deskY, sw, deskY + 4, argbRgb(a, 0x8A6238));
+        for (int x = 0; x < sw; x += Math.max(8, sw / 6)) {
+            ctx.fill(x, deskY + 4, x + 1, sh, argbRgb((int) (a * 0.3f), 0x3A2410));
+        }
+
+        // the paper slides onto the desk
+        int pw = (int) (sw * 0.34f);
+        int ph = (int) (sh * 0.30f);
+        float slide = 1f - easeOutCubic(clamp01(e / 900f));
+        int paperCx = cx + (int) (sw * 0.09f) + (int) (slide * sw * 0.3f);
+        int paperTop = deskY + 8;
+        ctx.fill(paperCx - pw / 2 + 3, paperTop + 3, paperCx + pw / 2 + 3, paperTop + ph + 3, argb((int) (a * 0.35f), 0, 0, 0));
+        ctx.fill(paperCx - pw / 2, paperTop, paperCx + pw / 2, paperTop + ph, argbRgb(a, 0xBBB4A0));
+        ctx.fill(paperCx - pw / 2 + 1, paperTop + 1, paperCx + pw / 2 - 1, paperTop + ph - 1, argbRgb(a, 0xF4EFE0));
+        ctx.drawCenteredTextWithShadow(tr, Text.literal("DEED OF GIFT"), paperCx, paperTop + 4, argb(a, 0x30, 0x2A, 0x20));
+        for (int k = 0; k < 3; k++) {
+            int ly = paperTop + 17 + k * 7;
+            ctx.fill(paperCx - pw / 2 + 6, ly, paperCx + pw / 2 - 6, ly + 2, argbRgb((int) (a * 0.7f), 0xB8B2A6));
+        }
+        ctx.drawCenteredTextWithShadow(tr, Text.literal("AMOUNT: " + amount), paperCx, paperTop + 38, argb(a, 0x60, 0x20, 0x10));
+        float sx0 = paperCx - pw * 0.30f;
+        float sw0 = pw * 0.62f;
+        float base = paperTop + ph - 12f;
+        float amp = ph * 0.13f;
+        ctx.fill((int) sx0 - 8, (int) base - 1, (int) (sx0 + sw0), (int) base, argbRgb((int) (a * 0.6f), 0x555555));
+        ctx.drawCenteredTextWithShadow(tr, Text.literal("x"), (int) sx0 - 4, (int) base - 9, argb(a, 0x40, 0x40, 0x40));
+
+        // the signature is drawn stroke by stroke, and the pen follows it
+        float u = clamp01((e - 1300) / 3800f);
+        int segs = 70;
+        int upto = (int) (u * segs);
+        float tipX = sx0, tipY = base;
+        for (int k = 0; k < upto; k++) {
+            float u0 = k / (float) segs, u1 = (k + 1) / (float) segs;
+            float x0 = sx0 + u0 * sw0, x1 = sx0 + u1 * sw0;
+            float y0 = base - amp * (0.9f * (float) Math.abs(Math.sin(u0 * 15.7f)) * (1f - 0.5f * u0) + 0.25f * (float) Math.sin(u0 * 31f));
+            float y1 = base - amp * (0.9f * (float) Math.abs(Math.sin(u1 * 15.7f)) * (1f - 0.5f * u1) + 0.25f * (float) Math.sin(u1 * 31f));
+            line(ctx, x0, y0, x1, y1, 2, argbRgb(a, 0x10206A), 1);
+            tipX = x1;
+            tipY = y1;
+        }
+        if (u >= 1f) line(ctx, sx0, base + 4, sx0 + sw0, base + 3, 1, argbRgb(a, 0x10206A), 1);
+        if (e >= 1300 && u < 1f) {
+            long now = System.currentTimeMillis();
+            if (now - lastClickMs > 90) {
+                lastClickMs = now;
+                play(SoundEvents.BLOCK_COMPARATOR_CLICK, 1.9f, 0.3f);
+            }
+        }
+
+        // arm reaching from the shoulder to the pen
+        float shX = pcx + hs / 2f + aw / 2f;
+        float shY = torsoTop + aw / 2f;
+        float handX = tipX + 7, handY = tipY - 9;
+        line(ctx, shX, shY, handX, handY, aw, argbRgb(a, 0x22A6C8), 1);
+        ctx.fill((int) handX - aw / 2, (int) handY - aw / 2, (int) handX + aw / 2, (int) handY + aw / 2, argbRgb(a, 0xE0AC82));
+        line(ctx, tipX, tipY, tipX + 7, tipY - 11, 2, argbRgb(a, 0x111111), 1);
+
+        // SIGNED stamp
+        if (e >= 5400) {
+            float sp = clamp01((e - 5400) / 250f);
+            float pop = 1f + 2f * (1f - easeOutCubic(sp));
+            if ((tyFlags & F_STAMP) == 0) {
+                tyFlags |= F_STAMP;
+                play(SoundEvents.BLOCK_ANVIL_LAND, 1.4f, 0.6f);
+            }
+            ctx.getMatrices().pushMatrix();
+            ctx.getMatrices().translate(paperCx, paperTop + ph * 0.45f);
+            ctx.getMatrices().rotate(-0.3f);
+            drawOutlined(ctx, tr, Text.literal("SIGNED!").formatted(Formatting.BOLD), 0, 0, 2f * pop, 0xD01818, 0x500000,
+                    (int) (a * Math.min(1f, sp * 3f)));
+            ctx.getMatrices().popMatrix();
+        }
+
+        // the price at the bottom
+        Text amountText = Text.literal(amount).formatted(Formatting.BOLD);
+        int tw = Math.max(1, tr.getWidth(amountText));
+        float scale = Math.min(Math.min(10f, sw * 0.5f / tw), sh * 0.12f / 9f);
+        float sp = clamp01((e - 400) / 400f);
+        float spinIn = (1f - easeOutCubic(clamp01((e - 400) / 900f))) * 6.2832f;
+        if (e >= 400) {
+            drawGoldText(ctx, tr, amountText, tw, cx, sh * 0.915f, scale * (1f + (1f - easeOutBack(sp)) * 2f),
+                    spinIn + 0.2f * (float) Math.sin(et * 1.5f) * clamp01((e - 1300) / 600f), (int) (a * Math.min(1f, sp * 3f)), GOLD);
+        }
+    }
+
+    // ---- scene 3: the payer hands the paper to the poor duck (you)
+    private static void handScene(DrawContext ctx, TextRenderer tr, int sw, int sh, long e, float alpha) {
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        float et = e / 1000f;
+        ctx.fill(0, 0, sw, sh, argbRgb(a, 0x232842));
+        int floorTop = (int) (sh * 0.80f);
+        ctx.fill(0, floorTop, sw, sh, argbRgb(a, 0x4A3A2A));
+        ctx.fill(0, floorTop, sw, floorTop + 3, argbRgb(a, 0x6A5236));
+        int feet = (int) (sh * 0.93f);
+
+        int duckPx = Math.max(2, Math.round(sh * 0.40f / SPR_H));
+        int duckH = SPR_H * duckPx;
+        int duckW = SPR_W * duckPx;
+        long ce = e - 3300;
+        float jump = ce > 0 ? (float) Math.abs(Math.sin(ce / 1000f * 7f)) * 14f * (float) Math.exp(-ce / 900f) * Math.max(1f, sh / 270f) : 0f;
+        int duckX = (int) (sw * 0.70f) - duckW / 2;
+        int duckY = feet - duckH - (int) jump;
+        drawSprite(ctx, RAGGED, duckX, duckY, duckPx, alpha);
+
+        int hs = duckH / 4;
+        int aw = Math.max(4, hs / 2);
+        int pcx = (int) (sw * 0.28f);
+        int armLen = (int) (hs * 1.5f);
+        int torsoTop = feet - hs * 3;
+        float shX = pcx + hs / 2f + aw / 2f;
+        float shY = torsoTop + aw / 2f;
+
+        float raise = easeOutCubic(clamp01((e - 300) / 900f));
+        float rightAng = -1.5708f * raise;
+        if (e >= 3300) {
+            float wv = clamp01((e - 3300) / 500f);
+            rightAng = -1.5708f + wv * (-2.6f + 1.5708f) + 0.25f * (float) Math.sin(et * 9f) * wv;
+        }
+        person(ctx, pcx, feet, hs, a, rightAng, 0.05f);
+        ctx.drawCenteredTextWithShadow(tr, Text.literal(payer), pcx, torsoTop - hs - 12, argb(a, 255, 255, 255));
+
+        // the paper: in the payer's hand, thrown across, then held by the duck
+        float tipX = shX + armLen;
+        float tipY = shY;
+        float p1x = duckX + 6f * duckPx;
+        float p1y = duckY + 24f * duckPx;
+        int pw = Math.max(10, (int) (hs * 0.75f));
+        int ph = (int) (pw * 1.3f);
+        float px, py, rot = 0f;
+        if (e < 300) {
+            px = shX + armLen * (float) Math.sin(-rightAng);
+            py = shY + armLen * (float) Math.cos(rightAng);
+        } else if (e < 1500) {
+            px = shX + armLen * (float) Math.sin(-rightAng);
+            py = shY + armLen * (float) Math.cos(rightAng);
+        } else if (e < 3300) {
+            float u = clamp01((e - 1500) / 1800f);
+            float k = u * u * (3f - 2f * u);
+            px = tipX + (p1x - tipX) * k;
+            py = tipY + (p1y - tipY) * k - (float) Math.sin(Math.PI * u) * sh * 0.14f;
+            rot = u * 6.2832f * 1.5f;
+        } else {
+            px = p1x;
+            py = p1y - jump * 0.6f;
+        }
+        if ((tyFlags & F_HAND) == 0 && e >= 1500) {
+            tyFlags |= F_HAND;
+            play(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.2f, 1.0f);
+        }
+        if ((tyFlags & F_CATCH) == 0 && e >= 3300) {
+            tyFlags |= F_CATCH;
+            play(SoundEvents.ENTITY_VILLAGER_CELEBRATE, 1.0f, 1.0f);
+        }
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(px, py);
+        ctx.getMatrices().rotate(rot);
+        paperSheet(ctx, 0, 0, pw, ph, a, true);
+        ctx.getMatrices().popMatrix();
+
+        // reactions
+        float bs = Math.max(1f, sh / 270f) * 1.2f;
+        if (e >= 3300 && e < 5200) {
+            speechBubble(ctx, tr, "WHAT?!", duckX + duckW / 2, duckY - (int) (22 * bs), bs, a);
+        } else if (e >= 5200) {
+            if ((tyFlags & F_THANK) == 0) {
+                tyFlags |= F_THANK;
+                play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+            }
+            speechBubble(ctx, tr, "THANK YOU!!!", duckX + duckW / 2, duckY - (int) (22 * bs), bs * 1.2f, a);
+            hearts(ctx, duckX + duckW + 20, duckY + duckH, et, alpha, 14, Math.max(2, sh / 110));
+        }
+        if (e >= 5600) {
+            speechBubble(ctx, tr, "ENJOY!", pcx, torsoTop - hs - (int) (34 * bs), bs, a);
+        }
+    }
+
+    // ---- scene 4: elytras, dragon heads and a dragon egg
+    private static void finaleScene(DrawContext ctx, TextRenderer tr, int sw, int sh, long e, float alpha) {
+        int a = (int) (alpha * 255);
+        int cx = sw / 2;
+        float et = e / 1000f;
+        int nStars = quality == 0 ? 60 : quality == 1 ? 110 : 170;
+        if ((tyFlags & F_FIN) == 0) {
+            tyFlags |= F_FIN;
+            play(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+            play(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
+            play(SoundEvents.BLOCK_BELL_USE, 0.7f, 1.0f);
+        }
+        if ((tyFlags & F_FIN2) == 0 && e >= 2500) {
+            tyFlags |= F_FIN2;
+            play(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
+        }
+        ctx.fill(0, 0, sw, sh, argbRgb(a, 0x0A0614));
+        starfield(ctx, sw, sh, nStars, a, et, 0, 0, -1, 0f);
+        float pulse = 0.7f + 0.3f * (float) Math.sin(et * 2.2f);
+        int eggY = (int) (sh * 0.47f);
+        glow(ctx, cx, eggY, (int) (sw * 0.5f), (int) (sh * 0.5f), (int) (a * 0.35f * pulse), 1f, 0x7A2BFF, quality == 0 ? 1 : 3);
+
+        // big flapping elytra wings behind everything
+        int wpx = Math.max(3, sw / 50);
+        float flap = 0.18f + 0.30f * (float) Math.sin(et * 3.4f);
+        float wIn = easeOutCubic(clamp01(e / 700f));
+        float wa = alpha * 0.45f * wIn;
+        float wy = sh * 0.46f;
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(cx - 8, wy);
+        ctx.getMatrices().rotate(flap);
+        drawSprite(ctx, ELYTRA_L, -20 * wpx, -2 * wpx, wpx, wa);
+        ctx.getMatrices().popMatrix();
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(cx + 8, wy);
+        ctx.getMatrices().rotate(-flap);
+        drawSprite(ctx, ELYTRA_R, 0, -2 * wpx, wpx, wa);
+        ctx.getMatrices().popMatrix();
+
+        // items raining down
+        if (quality >= 1) {
+            int n = quality == 1 ? 10 : 20;
+            for (int i = 0; i < n; i++) {
+                float local = et - rDelay[i] * 0.6f;
+                if (local < 0) continue;
+                float y = ((local * rSpeed[i] * 0.4f) % 1.2f) - 0.1f;
+                float x = rx[i] * sw + (float) Math.sin(local * 2f + rPhase[i]) * 14f;
+                Item it = (i % 2 == 0) ? Items.ELYTRA : Items.DRAGON_HEAD;
+                drawItemScaled(ctx, new ItemStack(it), x, y * sh, 1.0f + rSize[i] * 0.16f);
+            }
+        }
+
+        // the dragon egg in the middle, a dragon head on each side
+        float in = easeOutBack(clamp01((e - 300) / 800f));
+        float eggScale = sh * 0.36f / 16f * in * (1f + 0.04f * (float) Math.sin(et * 3f));
+        drawItemScaled(ctx, new ItemStack(Items.DRAGON_EGG), cx, eggY + (float) Math.sin(et * 1.6f) * 4f, eggScale);
+        float headScale = sh * 0.22f / 16f * in;
+        float headX = sw * 0.27f;
+        drawItemScaled(ctx, new ItemStack(Items.DRAGON_HEAD), cx - headX, eggY + (float) Math.sin(et * 1.9f) * 5f, headScale);
+        drawItemScaled(ctx, new ItemStack(Items.DRAGON_HEAD), cx + headX, eggY + (float) Math.sin(et * 1.9f + 1.5f) * 5f, headScale);
+        if (quality >= 1) {
+            int dots = quality == 1 ? 10 : 18;
+            for (int i = 0; i < dots; i++) {
+                float ang = et * 1.3f + i * 6.2832f / dots;
+                int x = (int) (cx + Math.cos(ang) * sh * 0.27f);
+                int y = (int) (eggY + Math.sin(ang) * sh * 0.09f * 2.2f);
+                ctx.fill(x, y, x + 3, y + 3, argbRgb((int) (a * 0.8f), i % 2 == 0 ? 0xE0B0FF : 0xFFFFFF));
+            }
+        }
+
+        // title, and what you got
+        Text title = Text.literal("THANK YOU, " + payer.toUpperCase() + "!").formatted(Formatting.BOLD);
+        int ttw = Math.max(1, tr.getWidth(title));
+        float tScale = Math.min(Math.min(8f, sw * 0.88f / ttw), sh * 0.10f / 9f);
+        float tsp = clamp01((e - 500) / 400f);
+        float tSpin = (1f - easeOutCubic(clamp01((e - 500) / 900f))) * 6.2832f;
+        if (e >= 500) {
+            drawGoldText(ctx, tr, title, ttw, cx, sh * 0.09f, tScale * (1f + (1f - easeOutBack(tsp)) * 2f),
+                    tSpin + 0.1f * (float) Math.sin(et * 1.4f), (int) (a * Math.min(1f, tsp * 3f)), ELYTRA);
+        }
+        if (e >= 1500) {
+            Text sub = Text.literal("ELYTRAS + DRAGON HEADS + DRAGON EGG").formatted(Formatting.BOLD);
+            float sScale = Math.min(2.2f * Math.max(1f, sh / 270f), sw * 0.9f / Math.max(1, tr.getWidth(sub)));
+            float sa = clamp01((e - 1500) / 500f);
+            drawOutlined(ctx, tr, sub, cx, sh * 0.745f, sScale, 0xE0D8FF, 0x1C1438, (int) (a * sa));
+        }
+
+        // the duck is rich now, and the payer waves
+        int dpx = Math.max(2, Math.round(sh * 0.30f / SPR_H));
+        int dH = SPR_H * dpx;
+        int dW = SPR_W * dpx;
+        float hop = (float) Math.abs(Math.sin(et * 3.2f)) * 10f * Math.max(1f, sh / 270f);
+        drawSprite(ctx, RICH, (int) (sw * 0.10f) - dW / 2, sh - dH - 6 - (int) hop, dpx, alpha);
+        float wave = -2.6f + 0.28f * (float) Math.sin(et * 8f);
+        person(ctx, (int) (sw * 0.90f), sh - 6, dH / 4, a, wave, 0.05f);
+
+        if (quality >= 1) {
+            rain(ctx, sw, sh, et, alpha, quality == 1 ? 25 : 50, 2, true);
         }
     }
 
