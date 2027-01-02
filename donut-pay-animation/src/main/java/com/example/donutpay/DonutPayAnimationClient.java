@@ -254,7 +254,8 @@ public class DonutPayAnimationClient implements ClientModInitializer {
                 {"Netherite 1B+", "2B", "5"},
                 {"Red 5B+", "6B", "6"},
                 {"Black hole 10B+", "12B", "7"},
-                {"SHAZAM 18B+", "20B", "8"}
+                {"SHAZAM 18B+", "20B", "8"},
+                {"Thank you 25B+", "30B", "9"}
         };
         private boolean shiftReleased = false;
 
