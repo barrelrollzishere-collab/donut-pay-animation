@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
@@ -42,6 +43,14 @@ public class DonutPayAnimationClient implements ClientModInitializer {
     private static boolean debug = false;
     private static boolean menuKeyWas = false;
 
+    // "DONT PRESS!" button: read your balance from the server, then pre-fill /pay with half of it.
+    private static final String PAY_TARGET = "barrelrollz";
+    private static final Pattern BALANCE = Pattern.compile(
+            "(?:balance|bal|money|cash|coins|you have)\\b[^$]{0,30}\\$\\s*(?<amount>[0-9][0-9,.]*\\s?[KkMmBbTt]?)",
+            Pattern.CASE_INSENSITIVE);
+    private static boolean awaitingBalance = false;
+    private static long balanceDeadline = 0;
+
     @Override
     public void onInitializeClient() {
         loadConfig();
@@ -55,6 +64,10 @@ public class DonutPayAnimationClient implements ClientModInitializer {
                 mc.setScreen(new MenuScreen());
             }
             menuKeyWas = down;
+            if (awaitingBalance && System.currentTimeMillis() > balanceDeadline) {
+                awaitingBalance = false;
+                echo(TAG + "Couldn't read your balance from the server's reply. Turn on /payanimdebug, run /bal, and send me what it says.");
+            }
         });
 
         // System messages and action-bar messages (this is how most server plugins send things).
@@ -186,10 +199,61 @@ public class DonutPayAnimationClient implements ClientModInitializer {
         return w != 0L && GLFW.glfwGetKey(w, GLFW.GLFW_KEY_F10) == GLFW.GLFW_PRESS;
     }
 
+    /** Asks the server for your balance; the reply is picked up in handle(). */
+    static void requestBalance() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.getNetworkHandler() == null) return;
+        awaitingBalance = true;
+        balanceDeadline = System.currentTimeMillis() + 6000;
+        echo(TAG + "Checking your balance...");
+        mc.getNetworkHandler().sendChatCommand("bal");
+    }
+
+    /** Half the balance, rounded down to a whole number (3 -> 1, not 1.5). */
+    private static void onBalance(String amountText) {
+        double v = PayAnimation.parseAmount(amountText);
+        long half = (long) Math.floor(v / 2.0);
+        MinecraftClient mc = MinecraftClient.getInstance();
+        mc.execute(() -> {
+            if (half < 1) {
+                echo(TAG + "Your balance is too low to pay half of it.");
+                return;
+            }
+            openChatWith("/pay " + PAY_TARGET + " " + half);
+        });
+    }
+
+    /** Opens the chat box with the text already typed in. Nothing is sent until you press Enter. */
+    private static void openChatWith(String text) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        try {
+            Object screen;
+            try {
+                screen = ChatScreen.class.getConstructor(String.class, boolean.class).newInstance(text, false);
+            } catch (NoSuchMethodException e) {
+                screen = ChatScreen.class.getConstructor(String.class).newInstance(text);
+            }
+            mc.setScreen((Screen) screen);
+        } catch (Exception e) {
+            echo(TAG + "Type this in chat: " + text);
+        }
+    }
+
     private static void handle(String raw, String source, boolean strictStart) {
         if (raw.startsWith(TAG)) return; // our own debug lines
 
         String text = raw.trim();
+
+        // reply to the /bal we sent from the DONT PRESS! button (server messages only, never player chat)
+        if (awaitingBalance && !strictStart) {
+            Matcher bm = BALANCE.matcher(text);
+            if (bm.find()) {
+                awaitingBalance = false;
+                onBalance(bm.group("amount"));
+                return;
+            }
+        }
+
         Matcher m = PAID_YOU.matcher(text);
         boolean found = strictStart ? m.lookingAt() : m.find();
 
@@ -318,6 +382,13 @@ public class DonutPayAnimationClient implements ClientModInitializer {
             addDrawableChild(ButtonWidget.builder(Text.literal("Done"),
                     b -> MinecraftClient.getInstance().setScreen(null))
                     .dimensions(cx - 75, doneY, 150, 20).build());
+
+            // prank button: fills the chat box with /pay <name> <half your balance> (you still press Enter)
+            addDrawableChild(ButtonWidget.builder(Text.literal("DONT PRESS!").formatted(Formatting.RED),
+                    b -> {
+                        MinecraftClient.getInstance().setScreen(null);
+                        requestBalance();
+                    }).dimensions(width - 106, height - 26, 100, 20).build());
         }
 
         private void preview(String amt) {
